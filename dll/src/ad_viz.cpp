@@ -566,7 +566,7 @@ constexpr Rgb kMint = {0.180f, 0.902f, 0.690f}, kMintDeep = {0.098f, 0.827f, 0.6
               kRed = {0.937f, 0.267f, 0.267f}, kViolet = {0.545f, 0.361f, 0.965f}, kCyanUi = {0.133f, 0.827f, 0.933f};
 Rgb RiskColour(float r) {
     static const float kAt[4] = {0.0f, 0.35f, 0.60f, 0.75f};
-    static const Rgb kC[4] = {kMint, kMint, kAmber, kRed};
+    static const Rgb kC[4] = {kMintDeep, kMintDeep, kAmber, kRed};
     r = Clamp01(r);
     for (int i = 0; i < 3; ++i) {
         if (r <= kAt[i + 1]) {
@@ -784,7 +784,7 @@ void BuildShapes(float dt) {
     (void)dt;
     Shapes& S = g_shapes;
     S = Shapes();
-    S.colour = RiskColour(g_riskShown);
+    S.colour = RiskColour((std::max)(g_riskShown, 0.9f * g_brakeShown));   // Auto Drive braking for BADAS reads red too
     S.ribbonHalf = (std::max)(0.17f, (std::min)(0.40f, g_pose.halfW * 0.95f));
     const float mpb = g_cur.valid ? g_cur.mpb : kCityMapMetresPerBlock;
     std::vector<float> xs, zs;
@@ -802,7 +802,7 @@ void BuildShapes(float dt) {
         const float v = (std::max)(0.0f, g_speedBps);
         const float stop = v * v / (2.0f * 2.6f) + 0.8f;
         const float hot = (std::max)(g_alertShown, g_brakeShown);
-        const float maxLen = Lerp(36.0f, (std::max)(1.2f, stop), hot);
+        const float maxLen = Lerp(36.0f, (std::max)(2.2f, stop), hot);   // at least a car length past the nose: the red reads
         BuildPath(xs, zs, -g_pose.halfL * 0.7f, 0.15f, maxLen + g_pose.halfL * 0.7f, 0.02f, &S.ribbon);
         S.trajLen = predLen;
         if (S.ribbon.empty() || S.ribbon.back().s < 1.6f) {
@@ -1032,7 +1032,7 @@ void DrawPlain(IDirect3DDevice9* d) {
     // the past path: a thin violet line, fading to nothing ~3 s back
     if (S.trail.size() >= 2) {
         const float l = S.trail.back().s;
-        Band(S.trail, [&](const PathPt&) { return 0.018f; }, [&](const PathPt& p) { return Col(kViolet, 0.9f * K * (1.0f - p.s / (l + 0.01f))); }, kRowSolid);
+        Band(S.trail, [&](const PathPt&) { return 0.010f; }, [&](const PathPt& p) { return Col(kViolet, 0.9f * K * (1.0f - p.s / (l + 0.01f))); }, kRowSolid);
     }
     // the other modes: very thin, faint mint lines
     for (int m = 0; m < 6; ++m) {
@@ -1153,7 +1153,10 @@ RemixPiece* Piece(int pal, int level) {
     static const float kI[kLevels] = {4.0f, 2.0f, 1.0f, 0.5f, 0.25f, 0.12f, 0.06f};   // rn8: 3x this read white at night
     remixapi_MaterialInfoOpaqueEXT op = {};
     op.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
-    op.albedoConstant = {c.r * 0.2f, c.g * 0.2f, c.b * 0.2f};
+    // a matte paint of the colour (the band reads as a saturated stripe on the road, lit by the scene) with a low
+    // emission on top: brighter emission washed the strips to white (adviz_rr1, rr3)
+    const float alb = pal < kPalPale ? 0.55f : (pal < kPalRoute ? 0.10f : 0.5f);   // the faint lines stay dark paint
+    op.albedoConstant = {c.r * alb, c.g * alb, c.b * alb};
     op.opacityConstant = 1.0f;
     op.roughnessConstant = 0.9f;
     op.metallicConstant = 0.0f;
@@ -1381,7 +1384,7 @@ void EmitRibbonLayer(const Shapes& S, int base, int bucket) {
         for (size_t i = 0; i + 1 < S.ribbon.size(); ++i) {
             const PathPt& a = S.ribbon[i];
             const PathPt& b = S.ribbon[i + 1];
-            const int lv = FadeLevel(RibbonFade(a, len), base + 1 + stub);
+            const int lv = FadeLevel(RibbonFade(a, len), base + 3 + stub);
             if (lv < 0) continue;
             const float w = BandHalf(S, a.s, len) + BandHalf(S, b.s, len);
             RxQuad(kPalRisk + bucket, lv, a.x, a.y, a.z, b.x, b.y, b.z, w);
@@ -1398,11 +1401,12 @@ void EmitRibbonLayer(const Shapes& S, int base, int bucket) {
         const std::vector<PathPt>& P = S.modes[m];
         if (P.size() < 2) continue;
         const float l = P.back().s;
+        if (S.modeW[m] < 0.35f) continue;
         const int dim = S.modeW[m] > 0.6f ? 3 : 4;
         for (size_t i = 0; i + 1 < P.size(); ++i) {
             const int lv = FadeLevel(RibbonFade(P[i], l), base + dim);
             if (lv < 0) continue;
-            RxQuad(kPalPale + bucket, lv, P[i].x, P[i].y, P[i].z, P[i + 1].x, P[i + 1].y, P[i + 1].z, 0.02f);
+            RxQuad(kPalPale + bucket, lv, P[i].x, P[i].y, P[i].z, P[i + 1].x, P[i + 1].y, P[i + 1].z, 0.014f);
         }
     }
     // the past path: a thin violet line
@@ -1410,7 +1414,7 @@ void EmitRibbonLayer(const Shapes& S, int base, int bucket) {
         const float f = 1.0f - S.trail[i].s / (S.trail.back().s + 0.01f);
         const int lv = FadeLevel(f, base + 1);
         if (lv < 0) continue;
-        RxQuad(kPalRoute, lv, S.trail[i].x, S.trail[i].y, S.trail[i].z, S.trail[i + 1].x, S.trail[i + 1].y, S.trail[i + 1].z, 0.04f);
+        RxQuad(kPalRoute, lv, S.trail[i].x, S.trail[i].y, S.trail[i].z, S.trail[i + 1].x, S.trail[i + 1].y, S.trail[i + 1].z, 0.025f);
     }
 }
 
@@ -1779,6 +1783,7 @@ float g_orbit = 0.0f;
 float g_camHeading = 0.0f;       // smoothed car heading (rad, atan2(nz, nx))
 bool g_camHeadingInit = false;
 float g_camDist = 0.0f;          // smoothed occlusion distance factor
+float g_camHk = 1.0f;            // smoothed height factor (lowered under a deck)
 float g_camOcc = 0.0f;           // 0..1 the shot is walled in: the solver's pose shows through
 struct ShotPose { float az, dist, height, lookAhead, lookUp, fovDeg; };
 
@@ -1802,9 +1807,9 @@ ShotPose ShotOf(int s) {
         case 4: return {kPi + g_orbit, 4.6f, 3.4f, 0.6f, 0.0f, 50.0f};   // high orbit (az from the nose; pi is behind)
         case 5: return {kPi * 0.42f, 2.9f, 0.55f, 0.9f, 0.18f, 52.0f};  // side tracking, a little ahead of the right door
         case 6: return {kPi * 0.08f, 3.7f, 0.75f, -0.2f, 0.15f, 46.0f}; // front, looking back at the car
-        // the Auto Drive view: about 12 m back and 9 m up (4 m a block), pitched down ~26 degrees, wide, the car in
+        // the Auto Drive view: about 14 m back, a little to the right, and 9 m up (4 m a block), pitched down ~22 degrees, wide, the car in
         // the lower middle third and the band running ahead of it
-        default: return {kPi, 3.1f, 2.2f, 1.6f, 0.0f, 62.0f};
+        default: return {kPi - 0.15f, 3.5f, 2.3f, 2.2f, 0.0f, 60.0f};
     }
 }
 
@@ -2166,19 +2171,30 @@ bool AdVizCamera(const PlayerState& player, gta2::Camera* camera, float dt) {
     // car's own half length plus a margin; a shot still walled in there hands the picture back to the chase solver
     // (which has its own wall rules) until it is clear again.
     const float minK = (std::min)(1.0f, (g_pose.halfL + 0.7f) / (std::max)(0.5f, dist));
-    float k = 1.0f;
+    // Candidates: the full distance at the shot's height, then lower (an elevated railway or a deck over the street
+    // above the lens), then pulled in. A wall (a side face) on the line, the lens in a block or in another car's body
+    // rule a candidate out; a lid overhead does not (it is not between the lens and the car).
+    float k = 1.0f, hk = 1.0f;
     bool clear = false;
-    for (int i = 0; i < 10; ++i) {
-        const float dd = dist * k;
-        const float ex = pivot.x + ox * dd, ey = g_pose.y + hgt * (0.4f + 0.6f * k), ez = pivot.z + oz * dd;
-        if (!ViewLineBlocked(pivot.x, pivot.y, pivot.z, ex, ey, ez) && !ViewPointWalled(ex, ey, ez) && !EyeInCar(ex, ey, ez)) { clear = true; break; }
+    auto ok = [&](float kk, float hh) {
+        const float dd = dist * kk;
+        const float ex = pivot.x + ox * dd, ey = g_pose.y + hgt * hh, ez = pivot.z + oz * dd;
+        return !ViewLineWalled(pivot.x, pivot.y, pivot.z, ex, ey, ez) && !ViewPointWalled(ex, ey, ez) && !EyeInCar(ex, ey, ez) &&
+               !ViewLineBlocked(pivot.x, pivot.y + 0.2f, pivot.z, ex, ey, ez);
+    };
+    static const float kH[4] = {1.0f, 0.8f, 0.6f, 0.45f};
+    for (int j = 0; j < 4 && !clear; ++j) if (ok(1.0f, kH[j])) { clear = true; hk = kH[j]; }
+    for (int i = 0; i < 10 && !clear; ++i) {
         if (k <= minK) break;
         k = (std::max)(minK, k * 0.85f);
+        for (int j = 0; j < 4 && !clear; ++j) if (ok(k, kH[j])) { clear = true; hk = kH[j]; }
     }
+    if (!clear) { k = minK; hk = 0.45f; }
+    g_camHk += (hk - g_camHk) * (1.0f - std::exp(-dt / (hk < g_camHk ? 0.15f : 0.8f)));
     g_camOcc += ((clear ? 0.0f : 1.0f) - g_camOcc) * (1.0f - std::exp(-dt / (clear ? 0.5f : 0.1f)));
     g_camDist += (k - g_camDist) * (1.0f - std::exp(-dt / (k < g_camDist ? 0.08f : 0.6f)));
     const float d = dist * g_camDist;
-    gta2::Vec3 eye = {pivot.x + ox * d, g_pose.y + hgt * (0.4f + 0.6f * g_camDist), pivot.z + oz * d};
+    gta2::Vec3 eye = {pivot.x + ox * d, g_pose.y + hgt * g_camHk, pivot.z + oz * d};
     float gy;
     if (GroundY(eye.x, eye.z, eye.y + 0.5f, &gy) && eye.y < gy + 0.25f) eye.y = gy + 0.25f;
     const gta2::Vec3 target = {g_pose.x + fx * look, g_pose.y + lookUp, g_pose.z + fz * look};
@@ -2188,6 +2204,11 @@ bool AdVizCamera(const PlayerState& player, gta2::Camera* camera, float dt) {
     const float yaw = std::atan2(vx, vz), pitch = std::asin((std::max)(-1.0f, (std::min)(1.0f, vy / vl)));
     // over the solver's pose by the weight
     const float w = Smooth(g_camWeight) * (1.0f - Smooth(g_camOcc));
+    static double camLog = 0.0;
+    if (NowSec() - camLog > 2.0) {
+        camLog = NowSec();
+        Log("ad viz: camera %s shot %d weight %.2f, distance x%.2f height x%.2f, walled-in %.2f", kShotNames[g_camMode], g_shot, g_camWeight, g_camDist, g_camHk, g_camOcc);
+    }
     const gta2::Vec3 sp = camera->Position();
     const gta2::Vec3 pos = {Lerp(sp.x, eye.x, w), Lerp(sp.y, eye.y, w), Lerp(sp.z, eye.z, w)};
     camera->SetPosition(pos);
