@@ -695,3 +695,17 @@ predates the whole-city kit.
   the shipped layer is safe). Cars and props keep their parallax (a global `displacementFactor = 0` would drop that too).
 - Tiles of buildings the kit does not skin (structures) lose their parallax with the same hash; the normal maps still give
   them relief.
+
+## 17. Kit walls single sided (1 Dec, vreg re-seed 849f8a79: yakuza1_chase)
+The re-seed's yakuza1_chase showed a tall flat teal wall across the right third where the 14 Nov golden (no kit) looked through
+to the street. Not KIT-DENSITY (per-group triangle area and centroid are identical before and after): the 14 Nov stage had no
+kit, and with `facade_kit=0` in the same build the wall is absent. A rasterised view of the kit from that pose
+(red = back faces) showed it is building 683's wall seen from behind: the vreg camera stands inside a solid block, the
+game's own walls are single sided so they let you look through, the kit's tile-art groups were double sided (flag 2) and
+drew as screens. `Mesh.poly1` now winds every tile-art polygon outward (cross . normal > 0, the world mesh's rule) and
+clears flag 2 (wrapped stacks excepted), so the renderer culls their backs: 2 917 156 wil art triangles, all front facing
+(was 830 978 / 2 086 178 mixed); the kit's own materials (awnings, escapes, canopies) stay double sided. Art area unchanged.
+vreg: yakuza1_chase now shows the courtyard like the no-kit frame; the other 29 shots unchanged against the previous kit;
+spawn_classic 0 tiles (spawn_first: the passer-by, as before).
+cityinfo_high's grey block is the kit's rooftop plant room (`roof_units`, concrete, 0.55 high, since round 2), not a piece
+without art: the concrete material is textured but low contrast from 8 blocks. It now carries a louvre and a service door.
