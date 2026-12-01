@@ -54,7 +54,7 @@ bool BadasActive();
 bool BadasMockMode();
 // metres in one block: [auto_drive] metres_per_block (default kBadasMetresPerBlock).
 float BadasMetresPerBlock();
-constexpr float kBadasMetresPerBlock = 4.4f;
+constexpr float kBadasMetresPerBlock = 4.0f;   // the one scale of Auto Drive: the core, the overlay, the citymap, Remix
 
 // The player's car as world_view sees it each frame (game frame: x east, y south, z the level, blocks).
 struct BadasCar {
