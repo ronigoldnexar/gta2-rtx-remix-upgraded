@@ -158,7 +158,12 @@ def resolve_model(model: str) -> str:
         return model
     from huggingface_hub import snapshot_download
     print(f"downloading {model} from Hugging Face (cached after the first run)", flush=True)
-    return snapshot_download(repo_id=model, token=os.environ.get("HF_TOKEN") or None)
+    try:
+        return snapshot_download(repo_id=model, token=os.environ.get("HF_TOKEN") or None)
+    except Exception as e:  # offline, not public yet, or a typo: the game drives on without BADAS
+        sys.exit(f"cannot get the BADAS model {model!r} from Hugging Face ({type(e).__name__}: {e}). "
+                 "Auto Drive keeps driving on its rules and the overlay shows 'BADAS offline'. "
+                 "Check the network, the model id (--model or BADAS_MODEL), or pass a local copy with --model <dir>.")
 
 
 class BadasRunner:

@@ -50,7 +50,7 @@
  "speed_head_mae_mps": 2.7,
  "per_recording": [
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_c2/badas/20261201_093001.bdrec",
+   "rec": "out/badas_c2/badas/20261201_093001.bdrec",
    "frames": 3493,
    "segments": 3,
    "impacts": [
@@ -154,7 +154,7 @@
    "mean_speed_mps": 7.07
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_r2/badas/20261201_093115.bdrec",
+   "rec": "out/badas_r2/badas/20261201_093115.bdrec",
    "frames": 2229,
    "segments": 2,
    "impacts": [
@@ -282,7 +282,7 @@
    "mean_speed_mps": 7.65
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_r3/badas/20261201_093118.bdrec",
+   "rec": "out/badas_r3/badas/20261201_093118.bdrec",
    "frames": 2062,
    "segments": 3,
    "impacts": [
@@ -476,7 +476,7 @@
    "mean_speed_mps": 5.78
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_c3/badas/20261201_093245.bdrec",
+   "rec": "out/badas_c3/badas/20261201_093245.bdrec",
    "frames": 2149,
    "segments": 4,
    "impacts": [
@@ -604,7 +604,7 @@
    "mean_speed_mps": 5.56
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_r4/badas/20261201_094046.bdrec",
+   "rec": "out/badas_r4/badas/20261201_094046.bdrec",
    "frames": 1374,
    "segments": 3,
    "impacts": [
@@ -708,7 +708,7 @@
    "mean_speed_mps": 4.44
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_r5/badas/20261201_094055.bdrec",
+   "rec": "out/badas_r5/badas/20261201_094055.bdrec",
    "frames": 1902,
    "segments": 6,
    "impacts": [
@@ -836,7 +836,7 @@
    "mean_speed_mps": 5.01
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_c4/badas/20261201_094208.bdrec",
+   "rec": "out/badas_c4/badas/20261201_094208.bdrec",
    "frames": 3486,
    "segments": 4,
    "impacts": [
@@ -880,7 +880,7 @@
    "mean_speed_mps": 5.78
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_c5/badas/20261201_095702.bdrec",
+   "rec": "out/badas_c5/badas/20261201_095702.bdrec",
    "frames": 3280,
    "segments": 4,
    "impacts": [
@@ -948,7 +948,7 @@
    "mean_speed_mps": 4.64
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_r6/badas/20261201_095703.bdrec",
+   "rec": "out/badas_r6/badas/20261201_095703.bdrec",
    "frames": 1729,
    "segments": 4,
    "impacts": [
@@ -1082,7 +1082,7 @@
    "mean_speed_mps": 3.76
   },
   {
-   "rec": "/mnt/gta2/badas_drive/live_ad1/20261201_100538.bdrec",
+   "rec": "out/live_ad1/20261201_100538.bdrec",
    "frames": 202,
    "segments": 1,
    "impacts": [
@@ -1114,7 +1114,7 @@
    "mean_speed_mps": 6.63
   },
   {
-   "rec": "/mnt/gta2/badas_drive/live_ad1/20261201_100610.bdrec",
+   "rec": "out/live_ad1/20261201_100610.bdrec",
    "frames": 362,
    "segments": 2,
    "impacts": [
@@ -1134,7 +1134,7 @@
    "mean_speed_mps": 5.6
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad2/badas/20261201_100513.bdrec",
+   "rec": "out/badas_ad2/badas/20261201_100513.bdrec",
    "frames": 651,
    "segments": 1,
    "impacts": [
@@ -1148,7 +1148,7 @@
    "mean_speed_mps": 1.27
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad2/badas/20261201_100645.bdrec",
+   "rec": "out/badas_ad2/badas/20261201_100645.bdrec",
    "frames": 1464,
    "segments": 2,
    "impacts": [
@@ -1174,21 +1174,21 @@
    "mean_speed_mps": 0.41
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad2/badas/20261201_100953.bdrec",
+   "rec": "out/badas_ad2/badas/20261201_100953.bdrec",
    "frames": 2286,
    "segments": 2,
    "impacts": [],
    "mean_speed_mps": 0.0
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad3/badas/20261201_101702.bdrec",
+   "rec": "out/badas_ad3/badas/20261201_101702.bdrec",
    "frames": 79,
    "segments": 2,
    "impacts": [],
    "mean_speed_mps": 10.67
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad3/badas/20261201_101715.bdrec",
+   "rec": "out/badas_ad3/badas/20261201_101715.bdrec",
    "frames": 324,
    "segments": 2,
    "impacts": [
@@ -1202,7 +1202,7 @@
    "mean_speed_mps": 7.81
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad3/badas/20261201_101800.bdrec",
+   "rec": "out/badas_ad3/badas/20261201_101800.bdrec",
    "frames": 715,
    "segments": 2,
    "impacts": [
@@ -1216,21 +1216,21 @@
    "mean_speed_mps": 9.08
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad4/badas/20261201_101526.bdrec",
+   "rec": "out/badas_ad4/badas/20261201_101526.bdrec",
    "frames": 198,
    "segments": 1,
    "impacts": [],
    "mean_speed_mps": 6.61
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad4/badas/20261201_101556.bdrec",
+   "rec": "out/badas_ad4/badas/20261201_101556.bdrec",
    "frames": 555,
    "segments": 2,
    "impacts": [],
    "mean_speed_mps": 5.39
   },
   {
-   "rec": "/mnt/gta2/gta2-linux/out/badas_ad4/badas/20261201_101711.bdrec",
+   "rec": "out/badas_ad4/badas/20261201_101711.bdrec",
    "frames": 560,
    "segments": 2,
    "impacts": [],
