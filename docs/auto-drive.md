@@ -190,8 +190,8 @@ false alerts in free road are what the caution rule is for), a simulated alert w
 
 ### End to end with the real model (1 Dec, evening; fork/auto-drive 530d7a74 = auto-drive + camera-modes 849f8a79)
 
-Nine runs on Tokyo (`out/ad_live_{wil,ste,bil}_{day,night}`, `out/ad_live2_{wil,ste,bil}_night`), each with its own
-BADAS server (`tools/badas_drive/server.py`, venv `/mnt/gta2/badas_drive/venv`, badas3edge bf16 on an L4, shipped 5 %
+Nine runs on the L4 test host (`out/ad_live_{wil,ste,bil}_{day,night}`, `out/ad_live2_{wil,ste,bil}_night`), each with its own
+BADAS server (`tools/badas_drive/server.py`, badas3edge bf16 on an L4, shipped 5 %
 point) and the windscreen dashcam at 90 degrees, the brake policy and the visualisation on; the clock held at 13:00
 or 22:30 (`[weather] hour_hhmm`, `clock_paused=1`). Runner `gamerun/ad_live.sh` (server + game), numbers
 `gamerun/ad_live_report.py`. Containers reach the server on the docker bridge (`badas_host=172.17.0.1`):
