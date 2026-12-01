@@ -121,6 +121,10 @@ struct Config {
     float shotSeconds = 8.0f; // viz_camera_shot_seconds (auto: each shot this long)
     float ribbonPct = 1.0f;   // viz_ribbon_pct / 100: plain renderer brightness
     int remixPct = 100;       // viz_remix_emissive_pct: Remix emission
+    float remixRail = 0.07f;  // viz_remix_rail_milli / 1000: Remix rail and chevron width, blocks
+    float remixLift = 0.08f;  // viz_remix_lift_milli / 1000: extra lift off the road under Remix (its rays' offset and the
+                              // road materials' relief swallowed strips 0.025 block up: only their light showed)
+    int remixFill = 3;        // viz_remix_fill: 0 rails only; n: a dim solid fill between them, n brightness steps below the rails
     bool mockDrive = false;   // viz_mock_drive (dev): Auto Drive counts as on at the wheel (until auto_drive.h)
     bool screenFallback = false;   // viz_screen (dev): draw the ribbon in screen space (as without Remix instances)
     float alertThreshold = 0.75f;  // the BADAS alert threshold (calibration.json: smoothed >= 0.75)
@@ -151,6 +155,9 @@ void ReadConfig() {
         c.shotSeconds = static_cast<float>((std::max)(3, (std::min)(60, I("viz_camera_shot_seconds", 8))));
         c.ribbonPct = (std::max)(10, (std::min)(300, I("viz_ribbon_pct", 100))) / 100.0f;
         c.remixPct = (std::max)(5, (std::min)(1000, I("viz_remix_emissive_pct", 100)));
+        c.remixRail = (std::max)(10, (std::min)(400, I("viz_remix_rail_milli", 70))) / 1000.0f;
+        c.remixFill = (std::max)(0, (std::min)(6, I("viz_remix_fill", 3)));
+        c.remixLift = (std::max)(0, (std::min)(500, I("viz_remix_lift_milli", 80))) / 1000.0f;
         c.mockDrive = I("viz_mock_drive", 0) != 0;
         c.screenFallback = I("viz_screen", 0) != 0;
     }
@@ -1196,6 +1203,7 @@ void RxQuad(int pal, int level, float ax, float ay, float az, float bx, float by
     level = (std::max)(0, (std::min)(kLevels - 1, level));
     RemixPiece* p = Piece(pal, level);
     if (!p) return;
+    if (!standing) { ay += g_cfg.remixLift; by += g_cfg.remixLift; }
     const float dx = bx - ax, dy = by - ay, dz = bz - az;
     float cx, cy = 0.0f, cz;   // across
     if (!standing) {
@@ -1246,24 +1254,29 @@ void DrawRemix() {
     const int base = day ? 0 : 2;   // rtx.emissiveIntensity is cut to a fifth by day (remix_day_emissive_percent)
     const int bucket = RiskBucket(g_riskShown);
     const float len = S.ribbon.empty() ? 1.0f : S.ribbon.back().s;
-    // the ribbon: two rails and the flowing chevrons
+    // the ribbon: two rails, a dim solid fill between them (viz_remix_fill steps under the rails) and the flowing chevrons
+    const float rw = g_cfg.remixRail;
     if (S.ribbon.size() >= 2) {
         const float hw0 = S.ribbonHalf;
+        const int stub = S.stub ? 1 : 0;
         for (size_t i = 0; i + 1 < S.ribbon.size(); ++i) {
             const PathPt& a = S.ribbon[i];
             const PathPt& b = S.ribbon[i + 1];
-            const int lv = FadeLevel(RibbonFade(a, len), base);
+            const int lv = FadeLevel(RibbonFade(a, len), base + stub);
             if (lv < 0) continue;
             const float ha = hw0 * 0.88f * (1.0f - 0.35f * a.s / len), hb = hw0 * 0.88f * (1.0f - 0.35f * b.s / len);
             for (int sgn = -1; sgn <= 1; sgn += 2) {
-                RxQuad(kPalRisk + bucket, lv, a.x + a.lx * ha * sgn, a.y, a.z + a.lz * ha * sgn, b.x + b.lx * hb * sgn, b.y, b.z + b.lz * hb * sgn, 0.04f);
+                RxQuad(kPalRisk + bucket, lv, a.x + a.lx * ha * sgn, a.y + 0.004f, a.z + a.lz * ha * sgn, b.x + b.lx * hb * sgn, b.y + 0.004f,
+                       b.z + b.lz * hb * sgn, rw);
             }
+            if (g_cfg.remixFill > 0 && lv + g_cfg.remixFill < kLevels)
+                RxQuad(kPalRisk + bucket, lv + g_cfg.remixFill, a.x, a.y, a.z, b.x, b.y, b.z, (ha + hb) * 2.0f * 0.5f - rw);
         }
         if (!S.stub) Chevrons(S.ribbon, 0.9f, S.flow, hw0 * 0.6f, hw0 * 0.65f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
-            const int lv = FadeLevel(Smooth(u / 0.08f) * std::pow(Clamp01(1.0f - u), 1.1f), base + 1);
+            const int lv = FadeLevel(Smooth(u / 0.08f) * std::pow(Clamp01(1.0f - u), 1.1f), base);
             if (lv < 0) return;
-            RxQuad(kPalPale + bucket, lv, ax, y, az2, tx, y, tz, 0.035f);
-            RxQuad(kPalPale + bucket, lv, bx, y, bz, tx, y, tz, 0.035f);
+            RxQuad(kPalPale + bucket, lv, ax, y + 0.008f, az2, tx, y + 0.008f, tz, rw * 0.8f);
+            RxQuad(kPalPale + bucket, lv, bx, y + 0.008f, bz, tx, y + 0.008f, tz, rw * 0.8f);
         });
     }
     // the other modes: thin dashed centre lines
@@ -1275,7 +1288,7 @@ void DrawRemix() {
         for (size_t i = 0; i + 1 < P.size(); i += 2) {
             const int lv = FadeLevel(RibbonFade(P[i], l), base + lift);
             if (lv < 0) continue;
-            RxQuad(kPalPale + bucket, lv, P[i].x, P[i].y, P[i].z, P[i + 1].x, P[i + 1].y, P[i + 1].z, 0.022f);
+            RxQuad(kPalPale + bucket, lv, P[i].x, P[i].y, P[i].z, P[i + 1].x, P[i + 1].y, P[i + 1].z, rw * 0.5f);
         }
     }
     // the long path: dots
@@ -1291,8 +1304,8 @@ void DrawRemix() {
         Chevrons(S.route, 1.3f, S.flow * 0.5f, 0.16f, 0.2f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
             const int lv = FadeLevel(Smooth(u / 0.1f) * std::pow(Clamp01(1.0f - u), 0.7f), base + 2);
             if (lv < 0) return;
-            RxQuad(kPalRoute, lv, ax, y, az2, tx, y, tz, 0.035f);
-            RxQuad(kPalRoute, lv, bx, y, bz, tx, y, tz, 0.035f);
+            RxQuad(kPalRoute, lv, ax, y, az2, tx, y, tz, rw * 0.8f);
+            RxQuad(kPalRoute, lv, bx, y, bz, tx, y, tz, rw * 0.8f);
         });
     }
     // the destination: a standing column and a ring
@@ -1756,7 +1769,7 @@ void AdVizDrawHud(IDirect3DDevice9* device, int width, int height) {
         const float cw = 232 * u, ch = 112 * u;
         const float x1 = W - 20 * u, y1 = H - 22 * u, x0 = x1 - cw, y0 = y1 - ch;
         dl->AddRectFilled(ImVec2(x0 + 2 * u, y0 + 3 * u), ImVec2(x1 + 2 * u, y1 + 3 * u), UiCol(0, 0, 0, 0.30f), 8 * u);
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), UiCol(10, 14, 22, 0.72f), 8 * u);
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), UiCol(10, 14, 22, 0.82f), 8 * u);
         dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), UiCol(255, 255, 255, 0.10f), 8 * u, 0, 1.0f * u);
         // the accent: the risk colour down the left edge
         dl->AddRectFilled(ImVec2(x0, y0 + 8 * u), ImVec2(x0 + 3 * u, y1 - 8 * u), UiRgb(rc, 0.95f));
