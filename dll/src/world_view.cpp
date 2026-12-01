@@ -1,6 +1,7 @@
 #include <chrono>
 #include "mem_stats.h"
 #include "world_view.h"
+#include "ad_viz.h"
 #include "auto_drive.h"
 #include "city_map.h"
 #include "hud_gamefont.h"
@@ -2645,6 +2646,9 @@ void WorldView::UpdateCamera() {
             // What the picture shows (figures, models, the player's own body hidden from
             // his eyes, car bodies with height) follows the camera's move, not the key:
             // ApplyTransition -> ApplyPresentation (FIX-SMOOTH-SWITCH).
+            // AD-VIZ: the Auto Drive cinematic camera (key-cycled shots), eased over the chase pose; the Remix cut
+            // guard and the move logic below still apply to what it leaves.
+            AdVizCamera(player, &camera_, viewDt);
             ApplyTransition(viewDt, mode);
             return;
         }
@@ -4589,6 +4593,9 @@ void WorldView::RenderFrame() {
         // Sprites and the captured block shapes are real world geometry, so they
         // are depth tested against the static mesh rather than painted over it.
         live_.Draw(renderer_.Device(), camera_, renderer_.Width(), renderer_.Height());
+        // AD-VIZ: the Auto Drive ribbon, mode lines, route chevrons, beacon and hazard outline (ad_viz.cpp; nothing
+        // while Auto Drive is off, so the classic view stays the game's).
+        AdVizDrawWorld(renderer_.Device(), camera_, frameCount_, renderer_.IsRemixDevice(), g_presentStreet);
         // WEATHER-V2: the wet ground under Remix (API instances; nothing on the plain renderer
         // or in the classic view, the layer's alpha follows the street mix).
         if (renderer_.IsRemixDevice() && worldUploaded_ && !map_.Empty()) {
@@ -4653,6 +4660,7 @@ void WorldView::RenderFrame() {
         CityMapDrawWorld(renderer_.Device(), renderer_.Width(), renderer_.Height());
         Hud3dHoldForSwitch(dissolveActive_);   // the kept classic frame carries the game's HUD (pm7)
         Hud3dRender(renderer_.Device(), renderer_.Width(), renderer_.Height(), map_, worldUploaded_);   // MODERN HUD (hud3d.cpp)
+        AdVizDrawHud(renderer_.Device(), renderer_.Width(), renderer_.Height());   // AD-VIZ: the Auto Drive card and cues
         // The view switch out of the classic view (BEV-PURITY). The street view's renderer
         // draws its own figures, photo tiles, sky and HUD from the very first frame of the
         // move, while the camera is still at the classic camera, so V changed the top-down

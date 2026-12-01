@@ -535,3 +535,128 @@ needs a different source (the classic plain renderer side by side, or Remix's ow
   - `requirements.txt` and `README.md`: installation on Linux and Windows.
 - The evaluation drives use `gamerun/keys_badas.sh` and `gamerun/badas_scen.py` on the program host.
   These sit outside the repository, like the other run scripts.
+## Visualisation (AD-VIZ)
+
+While Auto Drive drives the player's car (`auto_drive.h`) and BADAS-3-edge predicts the collision risk
+and six future ego trajectories (`badas_link.h`), the renderer shows what the car intends to do and
+what worries it. The look takes its cue from in-car driver-assist visualisations and cinematic
+auto-drive cameras, set in GTA2's own HUD type and colours, and copies no product's art or branding.
+
+Code: `dll/src/ad_viz.cpp` and `ad_viz.h`. Hooks: three lines in `world_view.cpp` (the world shapes
+after the sprites, the card after the modern HUD, the camera after the chase solver) and one in
+`city_map.cpp` (its chevrons step aside).
+
+Nothing is drawn while Auto Drive is off, so the classic view stays the game's, byte for byte (vreg
+`spawn_classic`: PASS, 0 of 144 tiles). In the classic view with Auto Drive on, only the card is drawn.
+
+### What it shows
+
+| Element | Where | Source |
+|---|---|---|
+| **Trajectory ribbon**: the best mode as a car-wide band on the road, with bright rails, a translucent fill, a soft glow and chevrons flowing forward. It tapers and fades with distance. Standing or creeping, it shrinks to a dim 1.8-block stub ahead of the nose. | world | `BadasOutput.traj[best_mode]`: ego metres, x forward, y left, the point at index i at (i + 1) x dt. Each output is placed from the car's pose at `t_game` (a 3 s pose history on the same clock: frames / 30) and divided by `metres_per_block` from the output itself. It is laid on the map's lids (`VehicleFxGroundAt`, with the ceiling chained along the path) and cut at the car's nose. |
+| **Other five modes**: thin, pale lines, each weighted by its `mode_prob` relative to the likeliest of them | world | `traj[m]`, `mode_prob[m]` |
+| **Risk colour**: calm blue, cyan, amber, then red at the alert; the whole ribbon pulses under an alert | ribbon, lines, card | `risk_smoothed`, eased again (time constant 0.35 s). Each new 8 Hz output morphs from the last over 0.25 s, including a change of the best mode, so nothing flickers. |
+| **Past path**: faint dots behind the car | world | `long_path` (MotionStream's past ego path, newest first, 0.5 s apart) |
+| **Route**: small white chevrons on the road from where the ribbon fades, for about 34 blocks | world | `AutoDriveRoute` |
+| **Destination**: a pulsing ground ring and a column of light, plus a screen pin in the objective pin's style (lit and shaded halves, drop shadow, bob) with the distance over it | world + screen | `AutoDrive().destX/destY`, `distanceM` |
+| **Hazard**: once the risk passes 0.45 or the alert is up, the car or pedestrian nearest the predicted path gets a pulsing outline of its footprint on the road and corner brackets on screen, labelled VEHICLE or PEDESTRIAN. A new target takes over only 0.5 s after the old one is gone, so the highlight does not flicker between two. | world + screen | `CarBodiesFootprints` (drawn cars) and `LiveAimPeds` (drawn people, not the driver in the cab), scored by distance to the ribbon |
+| **BRAKING**: a red chip at the top centre, with "BADAS COLLISION ALERT" under it | screen | `AutoDriveMode::BadasBrake` |
+| **Card**, bottom right: AUTO DRIVE with a state chip (DRIVING / ARRIVED / BRAKING / STUCK); speed in km/h; distance and ETA, or what holds the car (RED LIGHT, CAR AHEAD...); the COLLISION RISK meter (risk-coloured cells up to the smoothed risk, the 0.75 alert threshold marked, outlined red on an alert); **BADAS OFFLINE** when no output is newer than 1.5 s; "Powered by BADAS" (text only) | screen | `AutoDrive()` (mode, hold, distanceM, speedMps, cruiseMps), `BadasLatest` |
+
+### The cinematic camera
+
+The Auto Drive camera replaces the chase camera in third person at the wheel. It eases over the
+chase camera in 0.45 s.
+
+The key (`viz_camera_key`, K by default; not F8, which opens GTA2's Options) cycles through: off,
+cinematic, high chase (the default shot: the road ahead and the path on it), low chase, high orbit,
+side tracking, front. In cinematic mode the shots take turns every `viz_camera_shot_seconds`, and an
+alert brings back the high chase. In the classic view the key also switches to third person.
+
+- **Easing between shots.** The camera swings round the car in polar form: azimuth, distance and
+  height are eased over 1.8 s, so going from chase to front circles the car instead of passing
+  through it. The car's heading is smoothed with a 0.35 s time constant.
+- **Obstacles.** The lens is pulled in along the line from the car when a wall, a solid block or
+  another car's body is in the way. It pulls in fast and lets out slowly, and never comes closer than
+  the car's half length plus 0.7 block. If the shot is still walled in at that distance, the chase
+  solver's pose shows through until the shot is clear.
+- **Remix camera-cut guard.** The guard (QA5090-TDR-2, `world_view.cpp`) runs after this hook, so no
+  frame moves the lens further than it allows.
+
+### Two renderers
+
+- **Plain Direct3D 9.** Blended world geometry, drawn after the world's sprites:
+  - Depth-tested with z writes off, lifted 0.025 block off the road with a slope-scaled depth bias.
+    It does not z-fight the road, and cars in front still hide it.
+  - Layers, in order: an additive glow; by day a blended tint, because an additive glow vanishes on
+    pale asphalt; the core band (rails and fill from a 64x4 profile texture); then additive mode
+    lines, chevrons, hazard outline and beacon.
+  - States are saved and restored with a state block.
+- **RTX Remix.** Remix drops vertex colour, does not light additive draws (they come out black), draws
+  blended emissive dark grey and ignores clip planes (docs/remix-lighting.md, docs/weather.md). So
+  under Remix the same shapes are **opaque emissive Remix API meshes**:
+  - Materials: 20 risk colours and their pale variants, plus route, destination and hazard, each in 7
+    brightness steps, created lazily.
+  - The ribbon is its rails, a dim fill between them (`viz_remix_fill` steps darker) and the chevrons.
+  - Three findings on the 6000 (Wine, DLSS-RR) decided the form:
+    - With an untextured material and no instance draw state, the strips were never seen; only
+      their light on the road showed (runs adviz_rn3 to rn7). The materials now carry a white 4x4
+      albedo texture and the draw call's alpha state, and each draw gets the wet layer's opaque
+      instance state (`remix_wet.cpp` Draw). With that the rails and fill render crisply (adviz_rn8).
+    - The shapes go out as one still mesh per layer (ribbon and modes; route and beacon), one surface
+      per material. A mesh is rebuilt only when its shape changes: a new BADAS output, a risk step,
+      day/night, or once a second for the ribbon; every 1.5 s or on a jump for the route. Each mesh
+      is drawn once a frame. This keeps Ray Reconstruction's history; the hazard outline is still
+      per-frame instances.
+    - The strips are lifted 0.08 block (`viz_remix_lift_milli`).
+  - The brightness ladder sits two steps higher by day, because `rtx.emissiveIntensity` is cut to a
+    fifth then.
+  - The emitters light the road around them.
+
+### Settings (`[auto_drive]` in gta2dx9.ini)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `viz` | 1 | the whole visualisation (it only ever shows while Auto Drive is on) |
+| `viz_ribbon`, `viz_modes`, `viz_long` | 1 | the best trajectory, the other modes, the past-path dots |
+| `viz_route` | 1 | route chevrons, destination beacon and pin |
+| `viz_hazard` | 1 | hazard outline and brackets, the BRAKING cue |
+| `viz_hud` | 1 | the card |
+| `viz_classic` | 1 | the card in the classic view too |
+| `viz_camera` | 0 | the camera at start: 0 off, 1 cinematic, 2 high chase, 3 low chase, 4 orbit, 5 side, 6 front |
+| `viz_camera_key` | K | cycles the camera |
+| `viz_camera_shot_seconds` | 8 | a cinematic shot's length |
+| `viz_ribbon_pct` | 100 | plain-renderer brightness |
+| `viz_remix_emissive_pct`, `viz_remix_rail_milli`, `viz_remix_lift_milli`, `viz_remix_fill` | 100, 70, 80, 3 | Remix emission, rail width, lift, fill steps |
+
+Developer keys, read live, with no ini lines:
+
+- `viz_remix_mesh=0`: per-segment instances.
+- `viz_remix_tex=0`: untextured materials.
+- `viz_remix_state=0|1|2`: the instance draw state.
+- `viz_remix_test=1`: a standing emissive panel 4 blocks ahead.
+- `viz_screen=1`: the ribbon in screen space.
+
+Environment: `GTA2DX9_AD_VIZ=0` turns the visualisation off. `GTA2DX9_AD_CAM=<n>` sets the starting
+camera. `GTA2DX9_AD_VIZ_MOCK=1` replaces the BADAS output with the visualisation's own synthetic
+stream; while `badas_link.h` is absent, `GTA2DX9_BADAS_MOCK` does the same. The synthetic stream has
+six arcs round the car's measured speed and turn; the best one follows the route, and the risk comes
+from the time to the nearest car or person on it. Level 2 adds a scripted risk pulse every 24 s,
+which helps when judging the colours.
+
+### Testing
+
+`gamerun/adviz_real.py` (`keys_adviz_real.sh`) films the core's `ad_test.py` chain: shots every
+2.5 s once Auto Drive is on, a 30 fps burst, the camera cycled with K, then classic-view shots.
+Run it with `AD_EXTRA=badas` for a simulated BADAS brake, and with `GTA2DX9_AD_VIZ_MOCK=2` for the
+synthetic risk. The 6000 Remix probe is `keys_adviz_remix.sh`.
+
+`gamerun/adviz.py` with `adpilot.py` is the earlier probe: pure pursuit on the logged
+`ad viz: route` line. It needs a route source, so it is used with the core now.
+
+### Open
+
+- Only the synthetic BADAS stream has been seen so far; real model output is not merged yet.
+- The hazard outline under Remix is per-frame instances and may smear under RR.
+- The ribbon is not drawn in the classic view.
+- The Remix brightness ladder is tuned at night only.

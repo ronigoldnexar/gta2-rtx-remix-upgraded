@@ -25,6 +25,7 @@
 #include <imgui.h>
 
 #include "../../src/gta2_map.h"
+#include "ad_viz.h"
 #include "beats.h"
 #include "city_route.h"
 #include "compat.h"
@@ -1526,6 +1527,7 @@ void CityMapUpdate(IDirect3DDevice9* device, int width, int height, HWND present
 
 void CityMapDrawWorld(IDirect3DDevice9* device, int width, int height) {
     if (!g_cfg.enabled || !g_cfg.chevrons || g_open || !g_route.active || !StreetPresentation() || !device || width <= 0) return;
+    if (AdVizOwnsRoute()) return;   // AD-VIZ draws the route on the road while Auto Drive drives it
     if (!EnsureContext(device, height)) return;
     ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(g_ctx);
