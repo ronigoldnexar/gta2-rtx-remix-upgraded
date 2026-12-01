@@ -2317,3 +2317,52 @@ Build: camera-modes at or after this merge. In the play folder, the usual QA ini
    r100 recomputed anyway; nothing new is retained).
 4. Look: a car may appear as its sprite body for a few frames at most (first sight only); windows of a car whose
    splits are still being made show painted until they are ready (under a second).
+
+### Pedestrian first draws (QA5090-HITCH4, same day)
+
+r100: a new person's first draw cost ~11 ms on the 5090 (median 11.6 ms over 310 first draws, p90 13.7 ms) with no
+new textures or buffers in it: the identity pair's merged tint bake (`FigurePairMergedBake`, a 1024x1024 copy of the
+rest texels with the clothing texels tinted per zone, made on the render thread, its own entry per model and tints).
+Eight people walking in together cost ~80 ms. storm_night's 102.5 ms frame was one figure whose two texture files the
+reader had not brought yet (90.6 ms read on the render thread, 14 s into the level, the warm-up still on its cars).
+
+Fix (live_geometry.cpp, model_store.cpp `ModelFigurePrepareOne`): every person the game has round the player, in the
+picture or not, is made ready ahead of his first draw, one item at a time within the frame's first-use budget
+(`kModelFirstUseMsPerFrame` 6 ms, now shared by the car bodies and the figures, checked before each item): his
+textures under his texture swaps (a file the reader has not brought goes to the front of the reader; read here after
+20 held frames), his buffers, and the bakes his draw would make for his record's tints (the merged pair, else a
+zone's or the paint's tint bake), asked for without being made (`g_bakeProbe`) and made when missing. His body, his
+swapped head and his two accessories each. One in the picture who is not ready is not drawn yet; his presence
+fade-in (FIX-PED-POP) is held at its start and runs once he is. The figure path has no sprite stand-in (a ped with no
+model draws as the debug box figure), so "held" is "not drawn yet", as the presence fade already does for newcomers.
+Never the player (his figure, the boarding ghost). People outside the picture take the leftover budget, so the
+crowd round a corner is made before it walks in.
+
+Tokyo, warp loop on foot (`WF_MODE=walk`), base = camera-modes 0dafa980: the plain renderer makes no bakes, so the
+bake path was run with `GTA2DX9_IDENTITY_BAKE=1` (the Remix figure bakes on the plain renderer):
+
+| | base, bakes on (2 runs: pedbk_base2/3) | fix, bakes on (pedbk_fix3) | base, plain (ped_base1-3) | fix, plain (ped_fix4) |
+|---|---|---|---|---|
+| person first draws over 4 ms | 48 a run, 935-1034 ms in all, median 19-20 ms | 1 (18 ms) | 0 | 0 |
+| peds stage >= 50 ms / >= 100 ms (detailed frames) | 17-24 / 2-6 | 10 / 2 | 0-1 / 0-1 | 1 / 1 |
+| people held, frames each | - | 40, 1-13 | - | 2, 2 |
+
+An earlier fix build keyed "ready" by the identity record's address and prepared the whole crowd: a record reused in
+place for another person (the game's slot reuse) drew unprepared (130 ms of textures in ped_fix3), and the far
+crowd's bakes filled the 256-entry bake cache, so the near crowd's were let go before they were drawn (15 first draws
+of ~18 ms left in pedbk_fix2). The final build keys by what the draw makes and prepares people outside the picture
+only within 12 blocks. The peds-stage frames still over 50 ms in the fix runs have no preparation in them (no
+`figures: ... made ready ahead` line, 1-12 figures drawn): one D3D call waiting on wined3d inside the peds stage
+(which also times the car glass flush), the same kind as base's 135 ms one in ped_base2. A bake costs 18-57 ms on
+Tokyo against ~11 ms on the 5090, so Tokyo's held counts (up to 13 frames) are an upper bound.
+
+5090 recipe additions (in each log of the step-2 runs above, plus one crowded on-foot run, e.g. clear_noon_foot):
+- `grep "model first draw: human"` and take the ms column: median under 4 ms and none over 30 (r100: median 11.6,
+  max 91.1);
+- the `hitch detail` lines' `peds` stage: none of 30 ms or more outside level load (r100 storm_night 96.8);
+- `grep "figures: .* held"`: people held before their first draw, with frame counts (expect 1-10; 20+ means the
+  texture reader or the budget is behind);
+- `grep "figures: .* made ready ahead in"`: frames where one person's preparation took over 12 ms (expect none on
+  the 5090);
+- no person missing for long: in the crowded run, look at a street corner where people walk into view; they should
+  fade in as before (the fade starts a few frames later), never pop or stay missing.

@@ -2030,6 +2030,8 @@ bool ModelNodeTextureMean(IDirect3DDevice9* device, const Model& model, const ch
 // ordinary textured draw whose albedo is the record's colours. Cached by texture and tint (1/64).
 bool g_bakeTints = false;
 void ModelSetBakeTints(bool on) { g_bakeTints = on; }
+// QA5090-HITCH4: ModelFigurePrepareOne asks the bakes below whether they exist without making them.
+bool g_bakeProbe = false, g_bakeWouldMake = false;
 // FIX-REMIX-BAKE-LRU (owner 11 Nov, RTX 5090: "people with no bodies", "distorted vehicles" a few minutes into a session):
 // the merged figure/car pairs and the tint bakes below were capped at 256 entries and never freed. Every pedestrian outfit
 // and every car paint is its own entry, so a long session filled the cache and every later person or car fell back to the
@@ -2061,6 +2063,7 @@ IDirect3DTexture9* BakedTint(IDirect3DDevice9* device, const std::string& file, 
                    static_cast<int>(std::lround(tint[2] * 64.0f))}};
     auto it = s_baked.find(key);
     if (it != s_baked.end()) { it->second.used = GetTickCount64(); return it->second.tex; }
+    if (g_bakeProbe) { g_bakeWouldMake = true; return nullptr; }   // QA5090-HITCH4: asked, not made
     if (!BakeMakeRoom(s_baked, 256, "tint bake")) return nullptr;   // every entry in use: the stage-1 factor then, as before
     IDirect3DTexture9* src = TextureFor(device, file);
     IDirect3DTexture9* out = nullptr;
@@ -2272,6 +2275,7 @@ IDirect3DTexture9* FigurePairMergedBake(IDirect3DDevice9* device, const Model& m
     Key key{&model, mesh.texture, {q[0], q[1], q[2], q[3], q[4], q[5]}};
     auto it = s_merged.find(key);
     if (it != s_merged.end()) { it->second.used = GetTickCount64(); return it->second.tex; }
+    if (g_bakeProbe) { g_bakeWouldMake = true; return nullptr; }   // QA5090-HITCH4: asked, not made
     if (!BakeMakeRoom(s_merged, 256, "figure/car pair merge")) return nullptr;
     IDirect3DTexture9* rest = TextureFor(device, mesh.texture);
     IDirect3DTexture9* paint = TextureFor(device, paintFile);
@@ -2568,6 +2572,69 @@ int ModelPrepareOneTextureRead(IDirect3DDevice9* device, const Model& model) {
         return 1;
     }
     return waiting ? -1 : 0;
+}
+
+// QA5090-HITCH4: the first-use budget a frame, shared by the car bodies (HullMayShow) and the pedestrian figures:
+// textures, buffers and Remix figure bakes made ahead of a first draw.
+namespace {
+uint32_t g_firstUseFrame = 0;
+double g_firstUseLeft = 0.0;
+}  // namespace
+double ModelFirstUseLeft(uint32_t frame) {
+    if (frame != g_firstUseFrame) { g_firstUseFrame = frame; g_firstUseLeft = kModelFirstUseMsPerFrame; }
+    return g_firstUseLeft;
+}
+void ModelFirstUseSpend(double ms) { g_firstUseLeft -= ms; }
+
+// QA5090-HITCH4: one item of a figure's first draw made now, under the tints and texture swaps the caller has set
+// (ModelSetBakeTints / ModelSetZoneTints / ModelSetPaintTint / ModelSetTextureSwaps, as its draw will): a texture
+// (the swapped name; a file the reader has not brought is asked for urgently and waited for unless `force`), a mesh's
+// buffers, or under Remix the identity pair's merged bake for these tints (~11 ms each on the 5090: the "merged tint
+// bake" every new person cost at its first draw). 1 one item made, 0 all there, -1 waiting on the reader.
+int ModelFigurePrepareOne(IDirect3DDevice9* device, const Model& model, bool force) {
+    bool waiting = false;
+    for (const ModelMesh& mesh : model.meshes) {
+        if (mesh.texture.empty()) continue;
+        const std::string* file = &mesh.texture;
+        for (int i = 0; i < g_swapN; ++i) if (g_swapFrom[i] == mesh.texture) { file = &g_swapTo[i]; break; }
+        if (g_textures.count(*file)) continue;
+        if (!force && file->find('|') == std::string::npos && !PrefetchReady(*file)) { PrefetchUrgent(*file); waiting = true; continue; }
+        TextureFor(device, mesh.texture);
+        return 1;
+    }
+    if (waiting) return -1;
+    int made = 0;
+    ModelPrepareBuffers(device, model, 1, &made);
+    if (made) return 1;
+    if (g_bakeTints) {
+        // the bakes ModelDraw would make for these tints, in its order: the pair's merged texture, else a zone's or the
+        // paint's tint bake (when no layer prim carries the tint as a factor)
+        for (size_t i = 0; i < model.nodes.size(); ++i) {
+            const int mi = model.nodes[i].mesh;
+            if (mi < 0 || mi >= static_cast<int>(model.meshes.size())) continue;
+            const ModelMesh& mesh = model.meshes[mi];
+            if (mesh.indices.size() < 3 || FigurePairPaintSkipped(model, mesh)) continue;
+            auto bake = [&](auto&& make) {
+                g_bakeProbe = true; g_bakeWouldMake = false;
+                IDirect3DTexture9* got = make();
+                g_bakeProbe = false;
+                if (g_bakeWouldMake) { make(); return 1; }
+                return got ? 2 : 0;
+            };
+            int r = g_paintRests.count(mesh.texture) ? bake([&] { return FigurePairMerged(device, model, mesh); }) : 0;
+            if (r == 1) return 1;
+            if (r == 2) continue;
+            if (g_zoneOn && model.pedZones) {
+                const char* nn = model.nodes[i].name;
+                const int zone = strstr(nn, "#pt") ? 0 : strstr(nn, "#pb") ? 1
+                               : (g_zoneHair && mesh.texture.find("_opacity") != std::string::npos) ? 2 : -1;
+                if (zone >= 0 && !LayerPrimFor(device, mesh.texture) && bake([&] { return BakedTint(device, mesh.texture, g_zoneTint[zone]); }) == 1) return 1;
+            } else if (g_paintTintOn && mesh.texture.find("_paint") != std::string::npos && !LayerPrimFor(device, mesh.texture)) {
+                if (bake([&] { return BakedTint(device, mesh.texture, g_paintTint); }) == 1) return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 void ModelSetPaintTint(const float* rgb) {

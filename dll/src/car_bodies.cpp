@@ -2823,24 +2823,21 @@ bool WearMayShow(std::initializer_list<const Model*> copies, uint32_t frame) { r
 // QA5090-HITCH3: a car model's first draw made its textures and its vertex and index buffers in that frame: 056_taxi
 // 137 ms (21 meshes, buffers 128 ms) in r100 storm_night, four to seven first draws in one frame after a warp 136-235 ms
 // (storm_warps, soak A/B), because the warm-up (cars are its last group) had not reached them. A base model now goes
-// on screen once all of them exist, made here within kHullMsPerFrame a frame (at least one item a frame, shared by
+// on screen once all of them exist, made here within kModelFirstUseMsPerFrame a frame (at least one item a frame, shared by
 // every car of the frame); until then the car is drawn from its sprite body if that exists, else not at all (a few
 // frames at its first sight). The model is also moved to
 // the front of the warm-up. The player's own or driven car is never held (it is made at once, as before).
-constexpr double kHullMsPerFrame = 6.0;
 constexpr int kHullReadWait = 20;   // frames a held car waits for the texture reader before its files are read here
 std::unordered_set<const Model*> g_hullShown;
-uint32_t g_hullFrame = 0;
-double g_hullMsLeft = 0.0;
 int g_hullHeld = 0;
 std::unordered_map<const Model*, int> g_hullWait;   // models held, frames so far
 void HullReleaseDevice() { g_hullShown.clear(); g_hullWait.clear(); }
 bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, bool own) {
     if (g_hullShown.count(&model)) return true;
     if (!device) return true;
-    if (frame != g_hullFrame) { g_hullFrame = frame; g_hullMsLeft = kHullMsPerFrame; }
+    const double budget = ModelFirstUseLeft(frame);   // QA5090-HITCH4: shared with the pedestrian figures
     int& waited = g_hullWait[&model];
-    if (!own && g_hullMsLeft <= 0.0) {   // the frame's budget spent by the cars before it: next frame
+    if (!own && budget <= 0.0) {   // the frame's budget spent by the cars before it: next frame
         if (waited++ == 0) ModelsWarmFirst(&model);
         return false;
     }
@@ -2860,10 +2857,10 @@ bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, b
             if (buffers && tex == 0) { ready = true; break; }
             if (buffers) break;   // only the reader's files left
         }
-        if (!own && CarNowMs() - t0 >= g_hullMsLeft) break;
+        if (!own && CarNowMs() - t0 >= budget) break;
     }
     const double spent = CarNowMs() - t0;
-    g_hullMsLeft -= spent;
+    ModelFirstUseSpend(spent);
     if (spent > 12.0) {
         static int slow = 0;
         if (slow++ < 40) Log("car bodies: %s%s: %d textures and %d mesh buffers made in %.1f ms in one frame%s", model.name.c_str(),
