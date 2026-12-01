@@ -43,6 +43,14 @@ done
 # the per-district style rows (grade, props, Remix options) for the renderer: tools/districts/styles.json
 for l in wil ste bil; do $PY "$HERE/dstyle.py" "$WORK" $l "$OUT/$l.dstyle"; done
 $PY "$HERE/kit_textures.py" "$OUT"
+# Remix: the layer's facade parallax (height textures, displace_in) must be off on the tiles the kit skins: the kit already
+# stands those walls out and cuts the openings, and the parallax on top melts the relief of the narrow faces and the cell
+# edges (5090 QA r100). nopom_hashes.json lists the Remix hash of every such tile; the layer is patched with
+# `tools/districts/remix_nopom.py patch <this file> <layer dir>` (docs/districts-plan.md section 16). Needs xxhash.
+if [ "$MODE" = ship ]; then
+  SPECS=""; for l in wil ste bil; do [ -s "$WORK/${l}_stream0.kit" ] && SPECS="$SPECS $l:$WORK/${l}_stream0.kit"; done
+  $PY "$HERE/remix_nopom.py" hashes "$HD" "$OUT/nopom_hashes.json" $SPECS || echo "districts: nopom_hashes.json not written (the python needs xxhash)"
+fi
 if [ "$MODE" = ship ]; then
   for f in wil.kit2 ste.kit2 bil.kit2 wil.dstyle ste.dstyle bil.dstyle kit_00.dds kit_27.dds; do
     [ -s "$OUT/$f" ] || { echo "districts: ship build is missing $f"; exit 1; }
