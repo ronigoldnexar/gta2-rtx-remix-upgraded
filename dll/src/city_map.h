@@ -20,6 +20,7 @@
 
 struct IDirect3DDevice9;
 namespace gta2 { class Map; }
+namespace gta2dx9 { namespace citymap { class Level; } }
 
 namespace gta2dx9 {
 
@@ -60,5 +61,12 @@ bool CityMapGuideNow(CityMapGuide* out);
 bool CityMapClassicDisc();
 // A distance in the read-outs' words ("320 M", "1.24 KM").
 std::string CityMapDistanceText(float blocks);
+
+// AUTO-DRIVE (auto_drive.cpp): the level's road graph once built (null before, or with the map off);
+// the waypoint (map cells, the click before snapping) if one is set; and the Auto Drive key on the open
+// map: the waypoint at the cursor, the map closed, and a request Auto Drive takes (once).
+const citymap::Level* CityMapLevel();
+bool CityMapWaypoint(float* x, float* y);
+bool CityMapTakeAutoDriveRequest();
 
 }  // namespace gta2dx9

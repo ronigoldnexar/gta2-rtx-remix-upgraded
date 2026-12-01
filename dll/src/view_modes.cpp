@@ -1171,6 +1171,10 @@ bool g_holdTold[kHoldCount] = {};   // what the game was last told
 ULONGLONG g_holdUntil = 0;
 bool g_holdLogged = false;
 bool g_mapHold = false;   // CITYMAP-1: the city map is open: every game control key is withheld
+bool g_adActive = false;  // AUTO-DRIVE: the arrows and Space are the auto-driver's (ViewSetAutoDriveKeys)
+unsigned g_adMask = 0;    // bit 0 Up, 1 Down, 2 Left, 3 Right, 4 Space
+bool InjNow(int i) { return g_adActive ? ((g_adMask >> i) & 1u) != 0 : g_inj[i]; }   // what the game is told of arrow i
+bool AdSpace() { return g_adActive && (g_adMask & 16u) != 0; }
 bool InputHeld() { return g_mapHold || (g_holdUntil && GetTickCount64() < g_holdUntil); }
 void EntryNoteKey(DWORD dik, bool down, bool withheld);   // FIX-ENTRY-1, below
 void EntryNoteReadFailure(long hr);                         // FIX-ENTRY-1, below
@@ -1268,7 +1272,7 @@ bool FireKeyWanted(int which) {   // what the game should believe of this fire k
     if (g_fireTap == 2) return GetTickCount64() < g_fireTapUpAt;
     return false;
 }
-bool ArrowOwned(int i) { return g_navActive || (g_assistOwn & (1 << i)) != 0; }
+bool ArrowOwned(int i) { return g_adActive || g_navActive || (g_assistOwn & (1 << i)) != 0; }
 int HoldIndexOfDik(DWORD ofs) {
     for (int i = 0; i < kHoldCount; ++i) if (ofs == kHoldDik[i]) return i;
     return -1;
@@ -1286,7 +1290,8 @@ HRESULT WINAPI NavGetDeviceState(IDirectInputDevice8A* self, DWORD cbData, LPVOI
         ++g_diReads;
         BYTE* keys = static_cast<BYTE*>(data);
         for (int i = 0; i < 4; ++i) g_phys[i] = SUCCEEDED(hr) && (keys[kNavDik[i]] & 0x80) != 0;
-        for (int i = 0; i < 4; ++i) if (ArrowOwned(i)) keys[kNavDik[i]] = g_inj[i] ? 0x80 : 0;
+        for (int i = 0; i < 4; ++i) if (ArrowOwned(i)) keys[kNavDik[i]] = InjNow(i) ? 0x80 : 0;
+        if (AdSpace()) keys[DIK_SPACE] = 0x80;   // AUTO-DRIVE: the handbrake
         // FIX-AIM-1: the fire keys as the assist lets the game see them.
         if (SUCCEEDED(hr)) {
             const bool l = (keys[DIK_LCONTROL] & 0x80) != 0, r = (keys[DIK_RCONTROL] & 0x80) != 0;
@@ -1328,7 +1333,7 @@ HRESULT WINAPI NavGetDeviceData(IDirectInputDevice8A* self, DWORD cbObj, LPDIDEV
         if (i >= 0) {
             g_phys[i] = (e->dwData & 0x80) != 0;
             ++g_diReads;
-            if (ArrowOwned(i)) continue;      // the arrow is ours: the game does not see it
+            if (ArrowOwned(i)) { g_holdPhys[i] = g_phys[i]; continue; }   // the arrow is ours: the game does not see it
         }
         // FIX-AIM-1: a fire key's event; while the assist holds the press back the game is not told of it.
         if ((e->dwOfs == DIK_LCONTROL || e->dwOfs == DIK_RCONTROL) && !(flags & DIGDD_PEEK)) {
@@ -1381,14 +1386,15 @@ HRESULT WINAPI NavGetDeviceData(IDirectInputDevice8A* self, DWORD cbObj, LPDIDEV
     }
     if (!(flags & DIGDD_PEEK)) {
         for (int i = 0; i < 4 && w < capacity; ++i) {
-            if (!ArrowOwned(i) || g_injSeen[i] == g_inj[i]) continue;
+            if (!ArrowOwned(i) || g_injSeen[i] == InjNow(i)) continue;
             DIDEVICEOBJECTDATA_DX3* e = reinterpret_cast<DIDEVICEOBJECTDATA_DX3*>(base + w * cbObj);
             memset(e, 0, cbObj);
             e->dwOfs = kNavDik[i];
-            e->dwData = g_inj[i] ? 0x80 : 0;
+            e->dwData = InjNow(i) ? 0x80 : 0;
             e->dwTimeStamp = g_navLastStamp ? g_navLastStamp : GetTickCount();
             e->dwSequence = ++g_navSeq;
-            g_injSeen[i] = g_inj[i];
+            g_injSeen[i] = InjNow(i);
+            g_holdTold[i] = g_injSeen[i];   // kHoldDik starts with the four arrows: the reconcile below knows what the game holds
             ++w;
         }
     }
@@ -1396,9 +1402,10 @@ HRESULT WINAPI NavGetDeviceData(IDirectInputDevice8A* self, DWORD cbObj, LPDIDEV
     // still down are pressed for it again (the arrows the camera-relative controller owns are its own).
     if (!(flags & DIGDD_PEEK)) {
         for (int k = 0; k < kHoldCount && w < capacity; ++k) {
-            if (g_navActive && k < 4) continue;
+            if ((g_navActive || g_adActive) && k < 4) continue;
             const bool fireKey = kHoldDik[k] == DIK_LCONTROL || kHoldDik[k] == DIK_RCONTROL;
-            const bool want = held ? false : fireKey ? FireKeyWanted(kHoldDik[k] == DIK_LCONTROL ? 0 : 1) : g_holdPhys[k];
+            const bool want = held ? false : fireKey ? FireKeyWanted(kHoldDik[k] == DIK_LCONTROL ? 0 : 1)
+                                                     : (g_holdPhys[k] || (kHoldDik[k] == DIK_SPACE && AdSpace()));
             if (want == g_holdTold[k]) continue;
             DIDEVICEOBJECTDATA_DX3* e = reinterpret_cast<DIDEVICEOBJECTDATA_DX3*>(base + w * cbObj);
             memset(e, 0, cbObj);
@@ -1882,7 +1889,7 @@ bool ViewAimCoverWallsOn() {   // FIX-AIM-2
 // FIX-COCKPIT-CAB-4: the steering keys the game is told are held (view_modes.h).
 int GameSteerKeys() {   // FIX-COCKPIT-CAB-4
     if (InputHeld()) return 0;
-    bool l = g_navActive ? g_inj[2] : g_phys[2], r = g_navActive ? g_inj[3] : g_phys[3];
+    bool l = ArrowOwned(2) ? InjNow(2) : g_phys[2], r = ArrowOwned(3) ? InjNow(3) : g_phys[3];
     if (!g_diHooked) {   // no hook (direct arrows, not knocked down yet): the game reads the physical arrows
         l = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
         r = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
@@ -1912,6 +1919,29 @@ void ViewSetMapHold(bool on) {
     }
     g_mapHold = on;
     Log("citymap: the game's control keys %s", on ? "withheld (map open)" : "back to the game");
+}
+
+void ViewSetAutoDriveKeys(bool active, unsigned mask) {   // AUTO-DRIVE
+    if (active && !g_adActive) {
+        InstallNavHook(false);
+        for (int i = 0; i < 4; ++i) g_injSeen[i] = g_holdTold[i];   // what the game holds now: changes are sent from there
+        Log("autodrive: the game's arrows and Space are the auto-driver's%s", g_diHooked ? "" : " (no DirectInput hook: nothing will reach the game)");
+    } else if (!active && g_adActive) {
+        Log("autodrive: the arrows and Space back to the player");
+    }
+    g_adActive = active;
+    g_adMask = active ? mask : 0u;
+}
+
+unsigned ViewPhysicalArrows() {
+    unsigned m = 0;
+    if (!g_diHooked) {
+        const int vk[4] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
+        for (int i = 0; i < 4; ++i) if (GetAsyncKeyState(vk[i]) & 0x8000) m |= 1u << i;
+        return m;
+    }
+    for (int i = 0; i < 4; ++i) if (g_phys[i]) m |= 1u << i;
+    return m;
 }
 
 ViewModeSettings& ViewModes() { return g_settings; }
