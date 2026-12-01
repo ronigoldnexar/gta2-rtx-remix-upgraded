@@ -38,6 +38,6 @@ cl /nologo /std:c++17 /EHsc /O2 /Zi /W3 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS
    deps\imgui\backends\imgui_impl_win32.cpp ^
    ..\src\*.cpp ^
    /link /DEF:gta2dx9.def /DEBUG /OPT:REF /OPT:ICF /PDB:build\gta2dx9.pdb /MAP:build\gta2dx9.map ^
-   user32.lib psapi.lib gdi32.lib dwmapi.lib winmm.lib ole32.lib shell32.lib advapi32.lib uuid.lib || exit /b 1
+   user32.lib psapi.lib gdi32.lib dwmapi.lib winmm.lib ole32.lib shell32.lib advapi32.lib uuid.lib ws2_32.lib || exit /b 1
 
 echo Built build\gta2dx9.dll, build\gta2dx9.map and build\gta2dx9.pdb

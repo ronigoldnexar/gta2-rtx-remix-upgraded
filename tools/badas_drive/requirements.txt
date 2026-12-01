@@ -1,0 +1,13 @@
+# tools/badas_drive: BADAS-3 edge service for GTA2 Auto Drive (server.py). Python 3.10-3.12.
+# torch: install the CUDA build for your GPU first (see README.md), then: pip install -r requirements.txt
+torch>=2.4
+numpy>=1.24
+opencv-python-headless>=4.8
+safetensors>=0.4
+transformers>=4.53,<6
+huggingface_hub>=0.30
+Pillow>=10.0
+# eval_clips.py only
+matplotlib>=3.8
+# The badas3 library ships inside the model repository (code/badas3-edge-*.tar.gz). server.py unpacks and uses it
+# when it is not installed; to install it for good: pip install <model dir>/code/badas3-edge-*.tar.gz
