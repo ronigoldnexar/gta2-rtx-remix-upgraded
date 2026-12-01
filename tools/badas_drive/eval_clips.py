@@ -27,9 +27,9 @@ from server import BadasRunner, StreamGuard, iter_bdrec  # noqa: E402
 WIN = 4.0          # clip length, seconds (positive: the 4 s that end at the impact)
 
 
-def load(path):
+def load(path, variant=None):
     hs, pix = [], []
-    for hd, p in iter_bdrec(path):
+    for hd, p in iter_bdrec(path, variant):
         hs.append(hd)
         pix.append(p)
     return hs, pix
@@ -102,7 +102,7 @@ def main():
     ap.add_argument("--damage-min", type=int, default=100)
     ap.add_argument("--impact-speed", type=float, default=1.0, help="blocks/s over the 0.5 s before (1.0 = 4.4 m/s)")
     ap.add_argument("--speed-source", default="sensor", choices=["sensor", "head"])
-    ap.add_argument("--label", action="append", default=[], help="name=glob: group recordings (e.g. remix=*/rx*)")
+    ap.add_argument("--variant", type=int, default=None, help="only this evaluation camera (GTA2DX9_BADAS_EVAL_CAMS index)")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     files = []
@@ -124,12 +124,12 @@ def main():
     spd_game, spd_head = [], []
     per_rec = []
     for f in files:
-        hs, pix = load(f)
+        hs, pix = load(f, args.variant)
         if len(hs) < 40:
             continue
         name = os.path.splitext(os.path.basename(f))[0]
         tag = os.path.basename(os.path.dirname(os.path.dirname(f))) or os.path.basename(os.path.dirname(f))
-        cache = os.path.join(args.out, f"{tag}_{name}.npz")
+        cache = os.path.join(args.out, f"{tag}_{name}{'' if args.variant is None else f'_v{args.variant}'}.npz")
         R = replay(runner, hs, pix, cache)
         t = R["t"]
         n = len(t)

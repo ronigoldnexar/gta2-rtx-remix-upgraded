@@ -204,24 +204,25 @@ first person, with no view move in progress). The classic top-down view draws ca
 a dashcam there would show the model nothing it knows. When a frame is skipped, the next one carries a
 cut, and the server restarts the stream; outputs come back 2 s later.
 
-**The dashcam.** BADAS was trained on real dashcams, so the camera copies one. The training dashcams
-(the same assumption as `~/badas-trajectory/carla_drive`) record 1920x1080 at 75 degrees horizontal
-FOV, about 1.4 m above the road, pitched about 3 degrees down. Each frame is squashed, not cropped,
+**The dashcam.** BADAS was trained on real dashcams, so the camera copies one. It sits behind the
+windscreen at the mirror, 1.40 m above the car's ground (0.35 block at 4 m a block; never above the
+roof), pitched -3 degrees, with no roll and **90 degrees across**. The frame is squashed, not cropped,
 to a square (`preprocessor_config.json`: `resize_mode squash_area`).
 
-The pass sets `fovY = 2 atan(tan(37.5 deg) / aspect)` at the back buffer's aspect, which `DrawWorld`
-uses for its projection, and renders into a square target. That is the same squash. The eye sits
-1.40 m above the car's ground (0.35 block at 4 m a block), pitched -3 degrees, with no roll.
+The pass sets `fovY = 2 atan(tan(hfov / 2) / aspect)` at the back buffer's aspect, which `DrawWorld`
+uses for its projection, and renders into a square target. That is the same squash.
 
-The eye is placed 0.03 block ahead of the drawn body's nose (from this frame's car footprint;
-0.55 block when there is none). A camera on the windscreen sat inside the player's own body in the
-third-person view: the first recordings showed the inside of the car. In first person it saw the
-cockpit, wheel and hands. At the nose it sees neither.
+The player's own car (its body, model, cab, glass and seated figures) is left out of the dashcam's pass,
+so the windscreen camera sees the road and not the inside of the car. The position comes from the
+body's cabin record (`CarBodiesCabin`: the windscreen's base, the roof).
 
-This placement has a cost: the camera is about 2 m further forward than a real windscreen camera, so
-obstacles look about 2 m closer than the model learned. That pushes the risk to rise slightly early,
-not late. All of this is configurable: `badas_cam_height_m`, `badas_cam_ahead`, `badas_cam_pitch` and
-`badas_hfov`.
+The first version put the camera just ahead of the drawn nose instead (`badas_cam_mount=nose`), with
+the car drawn. That makes obstacles look about 2 m nearer than on a real dashcam. The paired
+comparison under "Camera A/B" below chose the windscreen mount at 90 degrees: it has the best recall
+at 5 %, the fewest false alarms in Auto Drive's driving, and the best speed calibration.
+
+`badas_cam_mount`, `badas_cam_height_m`, `badas_cam_ahead`, `badas_cam_pitch` and `badas_hfov` are
+configurable.
 
 **Why after the main world.** The pass runs after the main frame's `EndWorldShading`. By then the
 post-processing pass has resolved, so it is no longer active or recording shadow casters. Run earlier,
@@ -232,10 +233,19 @@ The dashcam frame therefore has no post-processing: no shadows, no AO and no ton
 view's state is restored by a `D3DSBT_ALL` state block and by putting back the saved render and depth
 targets.
 
-The sprite pass (`LiveGeometry::Draw`) runs a second time in those frames. It recomputes its per-call
-state from the camera it is given, and the main frame's pass has already run, so the main picture does
-not change. Per-frame counters do advance twice in those frames. No visible effect was seen in the
-recorded runs.
+**The secondary pass.** The sprite pass (`LiveGeometry::Draw`) runs again for the dashcam as a
+*secondary pass* (`LiveSetSecondaryPass`). In that pass:
+
+- It puts back every piece of per-frame state the rest of the renderer reads: the frame counter, the
+  figure, effect, aim and blood spots, the eye, the props' footprints and contact props, the pop log,
+  and the cars' footprints (`CarBodiesSecondaryPass`). In the first version these were overwritten
+  until the next frame.
+- It draws cars, map objects and the game's quads only within 15 blocks (60 m) ahead, and figures and
+  props only within 5 blocks (20 m).
+- The props reuse the main pass's cached placements. The dashcam's own eye used to throw that cache
+  away for both passes: 1.8 ms each.
+- It skips the view model, the skid, lamp and texture warm-up tail, the cars' interior-through-glass
+  pass, and the car lamps by day.
 
 **Under RTX Remix.** The sprite pass submits Remix API instances (`DrawInstance`). A second pass would
 put every car into the path-traced scene twice, and a second camera in the frame is exactly what
@@ -362,19 +372,27 @@ All measurements were taken on Tokyo: an L4 GPU, a shared Xeon host, the game un
   the host).
 - No frame was dropped and there were no restarts during driving.
 
-**Render-thread cost**
+**Render-thread cost** (Tokyo, wined3d, `badas: dashcam pass CPU` and `badas: 10 s` log lines)
 
-| | per captured frame (1 in 3.75) | per game frame |
+| | first version | secondary pass (now) |
 |---|---|---|
-| Dashcam pass (CPU, wined3d) | 12-15 ms: sky + world 3 ms, sprite pass 6-17 ms | about 3.5-4 ms |
-| Readback | 0.35-1.3 ms average | about 0.1-0.35 ms |
+| Sky + world | 3 ms | 2.0-2.9 ms |
+| Sprite pass | 6-17 ms (cars 1.5-7, game quads 2-5, figures 1.3-4.4, props 1.8) | 3.0-5.4 ms (cars 1.7-2, quads 0-1.9, figures 0.8-1.9, props 0.1) |
+| Whole capture, average (state block, targets, downsample included) | 12-15 ms | **7.0 ms** (`badas_cost4`) |
+| Per game frame (1 in 3.75) | 3.5-4 ms | about 1.9 ms |
+| Readback, average per captured frame | 0.35-1.3 ms | 1.6 ms |
+
+The target of 4 ms per captured frame is **not met**: it is at 7 ms. What remains:
+- the static world pass (2-3 ms; it has no shorter far plane yet);
+- the near cars' hull draws;
+- the figures' per-frame logic before their loop.
+
+Rendering at 4 Hz and duplicating frames was rejected: the model's 2-frame tubelets would then see
+alternating still and moving pairs, which is out of distribution.
 
 The readback starts at least two frames after the draw, once the event query reports done, and runs
 at the top of the next frame. Reading it back in the middle of the frame cost 4-8 ms on average,
 because wined3d's `GetRenderTargetData` first drains the frame queued so far.
-
-The sprite pass dominates. It is the second run of `LiveGeometry::Draw`, the price of having real cars
-in the dashcam.
 
 **From dashcam instant to the answer in `BadasLatest`**
 - 2 frames of readback delay (67 ms at 30 fps), plus transfer, plus 66 ms: about 0.13-0.15 s.
@@ -386,7 +404,7 @@ Other overheads: socket, conversion, and an unsent frame being replaced (newest 
 
 ### Evaluation on in-game footage
 
-**Footage.** 20 recordings, 29,100 dashcam frames (61 min at 8 Hz), all with the plain renderer on
+**First evaluation (the nose camera at 75 degrees, 4.4 m a block).** **Footage.** 20 recordings, 29,100 dashcam frames (61 min at 8 Hz), all with the plain renderer on
 Tokyo, recorded through the live link (`server.py --record`):
 
 - **Scripted** (`gamerun/keys_badas.sh`, `badas_scen.py`): 9 runs of about 7 minutes in Downtown
@@ -463,65 +481,85 @@ three reasons:
 The trajectory is fed the game's speed (`--speed-source sensor`). With the model's own speed it would
 inherit the head's under-reading.
 
-**Remix**
+**Camera A/B: paired, same drives** (8 new recordings: 5 scripted and 3 Auto Drive, 56 impacts,
+510 normal windows, 15.9 min of normal driving; every tick drew all three cameras,
+`GTA2DX9_BADAS_EVAL_CAMS=nose:75,windscreen:75,windscreen:90`; `eval_clips.py --variant N`; 4 m a
+block)
 
-No Remix footage could be scored.
+| camera | AUROC (raw q) | 5 %: recall / TTA / FA windows / alerts per min | 10 %: recall / alerts per min | 20 %: recall / alerts per min | Auto Drive alerts per min at 5 % | speed head / game |
+|---|---|---|---|---|---|---|
+| nose, 75 deg (first version) | 0.824 (0.828) | 0.25 / 1.46 s / 2.4 % / 1.13 | 0.38 / 2.83 | 0.61 / 6.6 | 2.26 | 0.66 |
+| windscreen, own car hidden, 75 deg | **0.859** (0.858) | 0.21 / 2.42 s / 3.3 % / 1.01 | 0.46 / 2.07 | 0.71 / 6.3 | 0.62 | 0.67 |
+| **windscreen, own car hidden, 90 deg (default)** | 0.855 (**0.867**) | **0.30** / 1.74 s / 3.9 % / 1.19 | 0.46 / **1.95** | **0.73** / 6.5 | **0.21** | **0.81** (1.09 under Auto Drive) |
 
-Four Remix runs on the RTX PRO 6000 (`/gta2/adbadas/badasremix.sh`, the demo6k4e rig, first person
-with `[camera] dashcam=1`, the in-container recorder) were all ended by the renderer's own stall
-watchdog 1-1.5 min in, before the player reached a car:
+Moving the camera from the nose to the windscreen raised AUROC by 0.03 and cut false alerts in Auto
+Drive's driving from 2.3 to 0.2-0.6 a minute. The wider 90-degree view added recall at 5 %.
 
-| run | DLL | link | clock | ended by the watchdog |
-|---|---|---|---|---|
-| `badas_rx1` | this branch | on | 13:00 | yes |
-| `badas_rx2` | this branch | on | 13:00 | yes |
-| `badas_rx3` | this branch | on | 21:30 | yes |
-| `badas_rx4` | this branch | **off** | 13:00 | yes |
-| `badas_rx5` | the rig's older 4e9b67c2 stage DLL, no BADAS code | - | 13:00 | **no** |
+Caveats:
+- With 56 impacts a recall is good to about ±0.12, so the 75 vs 90 difference is within noise.
+- The nose-to-windscreen gain shows on every measure but recall at 5 %.
+- The trajectory is unchanged by the camera (ADE at 3 s 5.8 m for all three; constant velocity 5.9 m).
 
-What the hangs look like:
-- The game thread is blocked inside d3d9 under `gbh_EndScene`, with present stalls of up to 14 s.
-- The link was idle at the time: no car, so no capture.
-- With the link off the run still hangs. So it is not the link's capture or socket. It is either
-  the build's base (camera-modes at dfbe11db is newer than 4e9b67c2) or code compiled in.
-- `badas_rx6` (camera-modes d1dec615, no BADAS code, same script) is queued behind other Remix work
-  to tell the two apart.
+**Remix: settled, not BADAS, and no Remix footage yet**
 
-Until that is settled, treat BADAS under Remix as **untested**.
+All the Remix runs on the RTX PRO 6000 (`/gta2/adbadas/badasremix.sh`, the demo6k4e rig, first person
+with `[camera] dashcam=1`) were ended by the renderer's stall watchdog about a minute after the Remix
+attach, before the player reached a car:
 
-By design, the Remix path never runs a second world pass (see "Under RTX Remix"). It downsamples the
-main view in first person. Whether the D3D9 back buffer holds anything useful under Remix has not
-been seen yet. `renderer.h` notes that it does not hold the path-traced picture, in which case Remix
-needs a different source (the classic plain renderer side by side, or Remix's own capture).
+| run | DLL | BADAS link | ended |
+|---|---|---|---|
+| `badas_rx1`-`rx3`, `rx7` | this branch | on | yes |
+| `badas_rx4` | this branch | **off** | yes |
+| `badas_rx6` | camera-modes **d1dec615** (no auto-drive code at all) | - | **yes** |
+| `badas_rx5` | the rig's older 4e9b67c2 DLL (before FIX-HANG-2) | - | no |
 
+The report line is the same every time:
 
+`HANG: game thread 376 has drawn no frame for 6.1-6.7 s (limit 6000 ms, not a wait on the Remix server (a lock, a spin or a dead server))`
+
+The stack is `gbh_EndScene` -> d3d9 (the bridge's Present) -> a kernelbase wait.
+
+So the trigger is a Remix present stall of 6-7 s, which the watchdog (FIX-HANG-1/2) does not classify
+as a wait on the Remix server, so it applies the plain 6 s limit. Two things to note:
+- The thread's eip under Proton is not at one of the `NtWait*` export stubs `InHandleWait` checks.
+- The 6000 has an **unlicensed vGPU** (`License Status: Unlicensed`, 6 days uptime), which throttles.
+  Present ran at 100-190 ms on average in these runs.
+
+The AD-VIZ agent's runs on the same rig survive because they run with `hang_kill_ms=30000`. It is
+camera-modes, not auto-drive. Whether it is a release regression depends on the stall happening on
+real hardware. The misclassification would kill a 6 s present stall on any machine where the wait
+lands outside those stubs.
+
+To do: reboot the 6000 (this clears the throttle), rerun `badas_rx6`, and have FIX-HANG-2 treat a
+present call inside d3d9 as a Remix wait.
+
+BADAS under Remix therefore stays **untested**. By design the Remix path never runs a second world
+pass. It downsamples the main view in first person. Whether the D3D9 back buffer holds the
+path-traced picture under Remix is still unseen (`renderer.h` says it does not).
 
 ### Recommendations
 
-1. **Use BADAS as a second opinion on the brake, not as the brake.** At the shipped 5 % point it
-   catches a quarter of in-game impacts, 1.85 s ahead on average. That is a real gain in reaction
-   time. But it raises a false alert about once a minute in moving traffic, and that is too often for
-   an unconditional full brake. Recommended rule for the core:
+1. **Use BADAS as a second opinion on the brake, not as the brake.** With the default windscreen
+   90-degree camera and the shipped 5 % offset, it catches about 30 % of in-game impacts, 1.7 s ahead.
+   It raises about 1.2 false alerts a minute across all moving driving, but only 0.2 a minute in Auto
+   Drive's own smooth driving. Recommended rule for the core:
    - full brake when `alert` is set, the drive's own perception agrees (a car or obstacle in the
      lane within the stopping distance), and the speed is above 2 m/s;
    - otherwise ease off (cap the speed target) while `risk_smoothed` is at least 0.5.
-
-   The core's `badas_brake_risk=0.75` on its own (brake at smoothed 0.75 or on the alert) gives that
-   one-a-minute false brake.
-2. **Operating point:** keep the shipped **5 %** offset (`--fpr 0.05`).
-   - The 10 % offset adds recall (0.39) for twice the false alerts (2 per minute).
-   - The 20 % offset (0.71 recall, 7.5 false alerts per minute) is only usable as a soft
-     "slow down" cue.
+2. **Operating point:** the shipped **5 %** offset (`--fpr 0.05`) for the brake.
+   - The 10 % offset is the candidate for the "ease off" cue: 0.46 recall at about 2 false alerts a
+     minute.
+   - The 20 % offset (0.73 recall, 6.5 false alerts a minute) is too noisy for anything but a display.
 3. **Trajectory overlay:** draw the selector's mode (`best_mode`); it is the most useful under Auto
    Drive. Fade it with `mode_prob[best]` and shorten it to about 3 s: past 3-4 s it loses the grid's
    turns. Scale it with `metres_per_block` (4).
-4. **The capture cost** (about 3.5-4 ms per frame on Wine) is the second sprite pass. It is the main
-   thing to optimise next. One option is a sprite pass that skips the props and figures out of the
-   dashcam's frustum.
+4. **Capture cost:** 7 ms per captured frame (about 1.9 ms per game frame) after the secondary pass.
+   Next steps:
+   - a far plane for the dashcam's world pass (a `Camera::SetFarZ`, with the fog ending there);
+   - a cheaper figure pre-pass.
 5. **The 5090 (native Windows):** run `server.py` natively with CUDA torch (README). The model step
    should drop well below Tokyo's CPU-bound 54 ms. The plain renderer's capture path is native D3D9
    there and was not measured.
-
 
 ### Files
 

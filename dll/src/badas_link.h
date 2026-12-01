@@ -62,7 +62,10 @@ struct BadasCar {
     const void* vehicle = nullptr;
     float x = 0.0f, y = 0.0f, z = 0.0f;
     float dirX = 0.0f, dirY = 1.0f;
-    float nose = 0.55f;          // blocks from (x, y) to the drawn body's nose along the heading (the dashcam sits there)
+    float nose = 0.55f;          // blocks from (x, y) to the drawn body's nose along the heading (the nose mount)
+    bool haveCabin = false;      // the body's cabin is known (CarBodiesCabin): the windscreen mount can be used
+    float windscreen = 0.0f;     // blocks ahead of (x, y) to the windscreen's base
+    float roof = 0.36f;          // the roof, blocks above the car's ground
 };
 
 // world_view, once a rendered frame (the game steps once per frame: 1/30 game second). `paused` stops
@@ -75,6 +78,11 @@ bool BadasFrame(IDirect3DDevice9* device, bool inLevel, bool paused, bool street
                 const BadasCar& car);
 // The dashcam in the renderer's frame (x east, y up, z north; yaw 0 looks north): eye, yaw, pitch, fovY (radians).
 void BadasDashcamCamera(float eye[3], float* yaw, float* pitch, float* fovY, int width, int height);
+// The dashcams to draw this tick (1; more only for evaluation recordings, GTA2DX9_BADAS_EVAL_CAMS), which one is being
+// drawn, and whether the player's own car is to be left out of its pass (the windscreen mount).
+int BadasCameraCount();
+void BadasSelectCamera(int i);
+bool BadasHideOwnCar();
 // Points the device at the 256x256 dashcam target (states captured); false: skip the pass this time.
 bool BadasBeginCapture(IDirect3DDevice9* device);
 // Puts the targets and states back and queues the downsample and the asynchronous readback.

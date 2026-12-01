@@ -102,6 +102,8 @@ bool CarBodiesGround(const void* object, float* y);
 // sizes. For the figures' draw-only slide out of a body. Returns how many were written.
 struct CarFootprint { uintptr_t object; float cx, cy, cz, rx, rz, fx, fz, hx, hz; };
 int CarBodiesFootprints(CarFootprint* out, int max);
+// AUTO-DRIVE / BADAS: around the dashcam pass's CarBodiesDraw (begin true, then false): this frame's footprints kept.
+void CarBodiesSecondaryPass(bool begin);
 // VEHICLE-ART-5: where the drawn car's tyres touch the road (world x, z), their radii and the car's
 // nose axis (world xz, unit), for the tyres' own contact shadows; 0 when its wheels are not cut.
 bool CarBodiesTyreShadowsOn();   // [devtools] tyre_shadows (default on): the two above, for A/B
