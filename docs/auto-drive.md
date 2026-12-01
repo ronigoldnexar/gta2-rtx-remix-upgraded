@@ -1,0 +1,157 @@
+# Auto Drive (AUTO-DRIVE, Dec 2026)
+
+The player picks a destination and his car drives there by itself: along the roads, in the right-hand
+lane, keeping the one-way arrows, stopping at the game's red lights, giving way at junctions, keeping a
+gap to the traffic and stopping for people, while the player watches (any view). A BADAS collision-risk
+model can override it with a full brake (its own module; the hook is here).
+
+## Core: route, speed plan, controls
+
+Code: `dll/src/auto_drive.{h,cpp}` (called once a frame from `world_view.cpp` right after
+`CityMapUpdate`), the key filter in `dll/src/view_modes.cpp` (`ViewSetAutoDriveKeys`,
+`ViewPhysicalArrows`), the map hooks in `dll/src/city_map.cpp` (`CityMapLevel`, `CityMapWaypoint`,
+`CityMapTakeAutoDriveRequest`), the BADAS interface `dll/src/auto_drive_badas.h`. Settings `[auto_drive]`
+in `package/gta2dx9.ini` (`enabled=0` by default); needs `[citymap] enabled=1` (the road graph).
+
+### Using it
+
+| How | What |
+|---|---|
+| J (`[auto_drive] key`) at the wheel | start Auto Drive to the destination; J again stops it |
+| J on the open city map (M) | the waypoint at the map cursor, the map closes, the car drives there |
+| any arrow key | the player takes the car back (Auto Drive off) |
+| `[devtools] auto_drive_dest=x,y` | tests: that destination, start at once (`auto_drive=1/0`, `auto_drive_badas_sim=<s>`) |
+
+The destination is, in order: the devtools point, the city map's waypoint (set on the map with a click,
+Enter, or J), else the current mission target (the HUD's place arrow, kind 5, nearest; else the nearest
+non-phone target; re-read every 2 s so a moving target is followed). With none, J says so in the log
+and does nothing.
+
+### How it drives
+
+- **Graph and route.** The city map's drivable graph (`citymap::Level`, docs/citymap.md: a node per road
+  lid, edges along the lane arrows, one-ways kept, bridges and tunnels on their own level, the main
+  strongly connected network). One backward Dijkstra from the destination (2-9 ms), the start picked by
+  the map's `StartNode` (near the car, lined up with its heading). The car follows the **lane's own line**
+  (`Polyline(centre=false)`: GTA2 drives on the right, each lane is a cell), corners rounded with a
+  0.9-block fillet. Re-planned when the car is more than 2.2 blocks off the line for a second, after a
+  back-up, and when a mission target moves more than 3 blocks.
+- **Steering**: pure pursuit, lookahead `1.1 + 0.32 * speed` blocks (1 to 3.6) along the line; the heading
+  error less 0.22 s of the measured yaw rate (damping) becomes a duty cycle on Left / Right (sigma-delta
+  over frames: GTA2's wheel is on/off). Facing more than 110 degrees off the route at low speed (a start
+  the wrong way round, a spin) it backs round with the wheel the other way for 1.1 s.
+- **Speed plan**: the lowest of: cruise (`cruise_kmh` 55, 3.8 blocks/s at 4 m a block); each corner ahead
+  at a speed from cruise down to `turn_kmh` (25) for a square turn, braked for at 2.6 blocks/s^2;
+  stopping 0.6 blocks short of the destination; the gap to a car or a person on the route ahead (projected
+  onto the line, within 0.68 / 0.62 blocks of it, up to 12 blocks): stop `0.35 + 0.25 v` blocks behind a
+  car (keeping its speed along the lane), 0.5 behind a person; the traffic lights; giving way. Throttle:
+  Up while under the target, coast near it, Down (brake) when well over; standing, Space holds it.
+- **Traffic lights.** GTA2 has them: the map's zones of type 2 are lit junctions, and one phase drives
+  every light in the level (gta2_re `TrafficLights`; in 9.6 the object is `[0x6721CC]`, read off the game
+  loop's only call `0x45C2BC -> 0x4C4A60`, whose body matches 10.5's `TrafficLightsService_5C2950` byte for
+  byte: `+0x192` the phase, `+0x193` its timer). Phase 1 is north-south green, 2 amber, 3 red, 4 east-west
+  green, 5 amber, 6 red, 7 pedestrians, 8 all red (100/24/24/100/24/24/150/80 frames). The car stops
+  before a lit junction it enters travelling north/south unless the phase is 1 (east/west: 4); on amber it
+  goes through if it cannot stop comfortably.
+- **Giving way** at the other junctions (a route cell with lane arrows on both axes): within
+  `max(3.5, 1.5 v + 1.5)` blocks of it, a car moving faster than 0.7 blocks/s within 6 blocks of the
+  junction, crossing (more than 55 % square to the car's way in) and reaching it within 2.6 s or already
+  in it, holds the car at the junction's edge; never more than 6 s (then it creeps on, the gap rule keeps it
+  off the car itself).
+- **BADAS** (`BadasLatest`, `badas_link.h`; until that module is merged `auto_drive_badas.h` declares the
+  same struct and a stand-in that never has an output): an output with `alert` set or `risk_smoothed >=
+  badas_brake_risk` (0.75) gives a full brake that overrides the planner (Down while rolling, then Space)
+  until a fresh output clears it; every intervention is logged (`autodrive: BADAS brake ON #n ... seq risk
+  alert`). With no fresh output for 0.5 s the state says BADAS offline and the rules drive alone.
+- **People in the lane**: a person within 0.62 blocks of the line ahead (or walking into it within 0.8 s)
+  stops the car 0.5 blocks short. One who stays there is crept past at walking pace after 8 s; if the car
+  is hurt while it holds for a person (a gang shooting at it), people are ignored for 4 s and it drives on.
+- **Recovery**: wanting to move (target over 0.3 blocks/s, no BADAS brake) and not 0.4 blocks further in
+  3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there.
+- **Off**: J, any arrow, leaving the car, another car, a WASTED/BUSTED beat, or arriving (within 1.2
+  blocks of the route's end, under 0.6 blocks/s: `arrived`, shown 5 s).
+- **Keys**: while on, the game's Up/Down/Left/Right and Space are the auto-driver's through the
+  DirectInput filter the camera-relative controls use (both `GetDeviceState` and buffered
+  `GetDeviceData`); the physical arrows are read, not passed. Off, the keys go back to the player
+  (released for the game where he is not holding them). Nothing in the game is written.
+
+### For the HUD and the visualisation (`auto_drive.h`)
+
+`AutoDrive()` returns the state: `mode` (off / driving / arrived / badas-brake / stuck), `hold` (what
+limits the speed now: corner, destination, car ahead, pedestrian, give way, red light, badas, reversing),
+`distanceM`, `speedMps`, `speedLimitMps` (the planner's allowed speed now), `cruiseMps`, `badasOnline`,
+the destination and its source, counters (BADAS interventions, stuck events, re-plans, hits) and a
+`serial` bumped with every new route. `AutoDriveRoute(xs, ys, zs)` gives the route still ahead (from the
+car's point on the lane to the destination) in the game's frame, blocks (x east, y south, z the surface
+height); `metresPerBlock` (4) converts.
+
+### Log
+
+`autodrive: on (...) to x,y (source)`, `route (...)` with the lane's corners (`route lane`), `status`
+once a second (position, s along the route, off-line, speed, target, hold, heading error, yaw rate, the
+keys held, BADAS online/offline), `hold a -> b` at each change, `BADAS brake ON/off`, `stuck #n`, `hit #n`
+(the car's damage word rising; one per contact), `summary <how>` (time, distance, average speed overall and
+while moving, hits, stuck, re-plans, BADAS brakes) and `off (why)`.
+
+### Testing
+
+Runner `gamerun/ad_test.py` + `keys_ad.sh` (not in git, like the other probes): a car at the level's test
+start (`gamerun/ad_routes.json`, made by an offline picker over `tools/citymap/roadgraph.py`: an east lane
+near the middle of the road net, then destinations of short / medium / long route length with corners,
+one-way stretches and lit junctions), the chain driven by `auto_drive_dest`, third person, a shot every
+4 s; `AD_EXTRA=badas` (a 2.5 s simulated alert on the second leg), `mapkey` (the last leg set on the open
+map with J at the cursor), `override` (an arrow press 8 s into one more leg). `gamerun/ad_sheet.py <out>`
+makes the contact sheet.
+
+### Measured (1 Dec 2026, L4 host, plain renderer, third person, 1280x720)
+
+Runs `ad_w2`, `ad_wil3`, `ad_wil4`, `ad_ste1`, `ad_ste2`, `ad_ste4`, `ad_bil1`, `ad_bil3`, `ad_bil4` (out/ on
+Tokyo); 36 legs, 3157 blocks (12.6 km) of route, chains of 3 or 6 destinations from the level's test start,
+the game's own traffic, pedestrians and lights. Short < 50 blocks (200 m), medium 50-100, long > 100.
+
+| District | Legs short / medium / long | Arrived | Contacts (damage rises) | Stuck events | Average speed (with stops) | While moving |
+|---|---|---|---|---|---|---|
+| Downtown (wil) | 12: 3 / 5 / 4 | **12** | 1 (scraping a parked car pulling out at the start) | 0 | 25.7 km/h | 39.7 km/h |
+| Residential (ste) | 12: 4 / 5 / 3 | **11** | 4 (3 manoeuvring out of a dead end, 1 in traffic) | 1 | 26.6 km/h | 36.5 km/h |
+| Industrial (bil) | 12: 1 / 4 / 7 | **11** | 6 (5 of them gunfire and a fire bomb on the police car, 1 contact) | 0 | 21.9 km/h | 32.5 km/h |
+| all | 36 | **34 (94 %)** | 11 | 1 | 24.4 km/h | 35.5 km/h |
+
+The two legs that did not arrive, both fixed after: `ad_ste4` leg 0 (a start facing away with a car right
+behind: backing round was refused every 1.1 s for ever; now it turns forward instead, e1092962) and
+`ad_bil4` leg 2 (a gang member stood in the lane shooting at the police car; Auto Drive held for him 30 s
+until the player was WASTED; now a hit while holding for a person drives on, and any person-hold creeps
+on at walking pace after 8 s). Also checked: the BADAS override 4 of 4 (simulated alerts at 1.4-3.5
+blocks/s: standstill within 0.9 blocks and a second, held 2.5 s, then away), the player override 3 of 3
+(`off (the player steered)`), J on the open map 4 of 4 (the waypoint at the cursor, the map closed, the
+drive), red lights (stops before the junction, goes on green: holds of 2.6-14 s), give way (holds of
+0.3-6 s), queues behind cars (up to 38 s in Industrial's traffic).
+
+What the numbers mean: *arrived* = stopped within 1.2 blocks of the route's end (all arrivals ended 0.5-0.8
+blocks from the requested point, except the map-key leg, whose click was 13 blocks from the nearest road:
+the waypoint snaps to the road). *Hits* = contacts that raised the car's damage word (gunfire too: in
+Industrial the police car the scene key handed us was shot and set alight by a gang at the end of a leg).
+*Average speed* counts the time held at red lights and in queues; *moving* only the time over 0.3 blocks/s.
+Red lights cost the most time: the game's one light phase gives each axis 100 of 526 frames of green
+(3.3 s in 17.5 s), so a car that meets a red waits 8-14 s, as the game's own traffic does.
+
+Frames: `out/ad_*/ad_sheet.jpg` (contact sheets, a shot every 4 s) and `game.mp4` on Tokyo; the BADAS
+override was checked with `auto_drive_badas_sim` (3.3-3.5 blocks/s to standstill in under a second, held
+until the alert cleared, then away), the player override with an arrow press (`off (the player steered)`),
+the map key with J on the open map.
+
+### Open issues
+
+- **U-turns**: a destination behind him starts with backing round (1.1 s, the wheel the other way, only with
+  nothing within 2.2 blocks behind) or a forward turn at full lock, which can run over a kerb or a verge.
+  A start a few blocks ahead that goes round the block is preferred when it costs under 30 blocks more.
+- **Mission target** as the destination is implemented (the HUD's place arrow) but was not driven in these
+  tests (no mission was running); a moving target is re-read every 2 s.
+- **Traffic lights** use the game's one global phase and the light zones; the stop line is the zone's
+  edge less 0.4 blocks, which on a few wide junctions stops the car a little inside the crossing's
+  zebra. Pedestrian phase (7) and all-red (8) are treated as red for both axes.
+- **Give way** looks only at moving cars square to his way in; it does not reason about who is on the
+  right, and after 6 s of waiting it creeps on (the gap rule still stops it short of a car in its lane).
+- **Speed**: one cruise speed (55 km/h) everywhere; no speed limits per street (GTA2's map has none).
+- No look behind or to the side while changing lanes (the lane line can step across one cell before a
+  turn); the gap rule only sees what is on the route ahead.
+- The damage word also rises from gunfire and fire, so *hits* over-counts collisions in a gang fight.

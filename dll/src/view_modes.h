@@ -411,6 +411,13 @@ void ViewHoldPlayerInput();
 // CITYMAP-1: while the city map is open every game control key is withheld from the game (the arrows,
 // fire, enter and jump through the knock-down hold's reconcile; any other key's press dropped).
 void ViewSetMapHold(bool on);
+// AUTO-DRIVE (auto_drive.cpp): while `active` the game's arrows and Space are the auto-driver's: `mask` bit 0 Up,
+// 1 Down, 2 Left, 3 Right, 4 Space (handbrake). The physical arrows are not passed to the game meanwhile (they are
+// read, ViewPhysicalArrows, so a press takes the car back). Inactive: the keys are the player's again (released for
+// the game where they are not physically down).
+void ViewSetAutoDriveKeys(bool active, unsigned mask);
+// The physical arrows as the game's keyboard last reported them (bit 0 Up, 1 Down, 2 Left, 3 Right).
+unsigned ViewPhysicalArrows();
 // FIX-COCKPIT-CAB-4: the steering keys the game is told are held this frame (after the camera-relative controller and the
 // knock-down hold): -1 Left, +1 Right, 0 neither or both. For the first-person rim and the tank levers.
 int GameSteerKeys();

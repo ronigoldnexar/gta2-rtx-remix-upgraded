@@ -1,6 +1,7 @@
 #include <chrono>
 #include "mem_stats.h"
 #include "world_view.h"
+#include "auto_drive.h"
 #include "city_map.h"
 #include "hud_gamefont.h"
 #include "prop_collision.h"
@@ -4647,6 +4648,7 @@ void WorldView::RenderFrame() {
         }
         // CITYMAP-1: the map's keys and the route's progress; the street views' ground chevrons under the HUD
         CityMapUpdate(renderer_.Device(), renderer_.Width(), renderer_.Height(), window_, worldUploaded_);
+        AutoDriveUpdate(worldUploaded_);   // AUTO-DRIVE: the self-driving car's keys (after the map's, which can start it)
         CityMapDrawWorld(renderer_.Device(), renderer_.Width(), renderer_.Height());
         Hud3dHoldForSwitch(dissolveActive_);   // the kept classic frame carries the game's HUD (pm7)
         Hud3dRender(renderer_.Device(), renderer_.Width(), renderer_.Height(), map_, worldUploaded_);   // MODERN HUD (hud3d.cpp)
