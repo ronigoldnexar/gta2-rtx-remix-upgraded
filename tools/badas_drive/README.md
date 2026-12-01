@@ -60,6 +60,6 @@ default, or the model's own estimate), `--phases 1` (4 Hz, half the compute: a C
 
 ## Latency (measured)
 
-Tokyo (L4, Xeon, Wine): 54 ms model step (CPU-bound: kernel launches), 60-64 ms per answer in the
+The L4 test host (L4, Xeon, Wine): 54 ms model step (CPU-bound: kernel launches), 60-64 ms per answer in the
 service, 66 ms round trip in the renderer's log. A faster desktop CPU and GPU (the 5090 machine) should
 be well under that; anything under 125 ms keeps up with the 8 Hz stream.

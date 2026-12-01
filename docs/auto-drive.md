@@ -128,7 +128,7 @@ makes the contact sheet.
 
 ### Measured (1 Dec 2026, L4 host, plain renderer, third person, 1280x720)
 
-15 runs on Tokyo (`out/ad_w2`, `ad_wil3..6`, `ad_ste1/2/4/6/7`, `ad_bil1/3..6`), each a chain of 3 or 6
+15 runs on the L4 test host (`out/ad_w2`, `ad_wil3..6`, `ad_ste1/2/4/6/7`, `ad_bil1/3..6`), each a chain of 3 or 6
 destinations from the level's test start (`gamerun/ad_routes.json`, `ad_routes_s11.json`) among the game's
 own traffic, pedestrians and lights: 63 legs, 5227 blocks (20.9 km) of route. Short < 50 blocks (200 m),
 medium 50-100, long > 100. The code changed between runs (each miss below was fixed and that leg driven
@@ -164,7 +164,7 @@ Red lights cost the most time: the game's one light phase gives each axis 100 of
 (3.3 s in 17.5 s), so a car that meets a red waits 8-14 s, as the game's own traffic does.
 
 Frames: `out/ad_*/ad_sheet.jpg` (contact sheets, a shot every 4 s, made by `gamerun/ad_sheet.py`) and
-`game.mp4` on Tokyo; per-leg numbers from `gamerun/ad_stats.py <runs>`.
+`game.mp4` on the L4 test host; per-leg numbers from `gamerun/ad_stats.py <runs>`.
 
 ### The BADAS policy, blocked lanes and U-turns (1 Dec, later; runs `ad_p_*`)
 
@@ -311,7 +311,7 @@ presentation path, outside the BADAS code. Run `flipdetect.py out/<run>/game.mp4
 check for them.
 
 **More than one game per server.** Every connection gets its own stream (session, smoother, restart
-logic and recording) on the one model. Ticks are serialised, so two games on Tokyo answer in about
+logic and recording) on the one model. Ticks are serialised, so two games on the L4 test host answer in about
 107 ms each, and 80-90 ms with the round trip in the game. `--single` refuses a second game
 instead. The refused game's log says why once a minute and retries every 5 s; the server log says
 which port to give it.
@@ -425,7 +425,7 @@ Speeds at 4 m a block:
 
 ### Latency
 
-All measurements were taken on Tokyo: an L4 GPU, a shared Xeon host, the game under Wine at
+All measurements were taken on the L4 test host: an L4 GPU, a shared Xeon host, the game under Wine at
 1280x720.
 
 **Service, per answer**
@@ -441,7 +441,7 @@ All measurements were taken on Tokyo: an L4 GPU, a shared Xeon host, the game un
   the host).
 - No frame was dropped and there were no restarts during driving.
 
-**Render-thread cost** (Tokyo, wined3d, `badas: dashcam pass CPU` and `badas: 10 s` log lines)
+**Render-thread cost** (the L4 test host, wined3d, `badas: dashcam pass CPU` and `badas: 10 s` log lines)
 
 | | first version | secondary pass (now) |
 |---|---|---|
@@ -474,7 +474,7 @@ Other overheads: socket, conversion, and an unsent frame being replaced (newest 
 ### Evaluation on in-game footage
 
 **First evaluation (the nose camera at 75 degrees, 4.4 m a block).** **Footage.** 20 recordings, 29,100 dashcam frames (61 min at 8 Hz), all with the plain renderer on
-Tokyo, recorded through the live link (`server.py --record`):
+the L4 test host, recorded through the live link (`server.py --record`):
 
 - **Scripted** (`gamerun/keys_badas.sh`, `badas_scen.py`): 9 runs of about 7 minutes in Downtown
   (wil), at clocks from 10:00 to 17:30.
@@ -571,7 +571,7 @@ Caveats:
 
 **Remix: settled, not BADAS, and no Remix footage yet**
 
-All the Remix runs on the RTX PRO 6000 (`/gta2/adbadas/badasremix.sh`, the demo6k4e rig, first person
+All the Remix runs on the RTX PRO 6000 (the demo6k4e rig, first person
 with `[camera] dashcam=1`) were ended by the renderer's stall watchdog about a minute after the Remix
 attach, before the player reached a car:
 
@@ -627,7 +627,7 @@ path-traced picture under Remix is still unseen (`renderer.h` says it does not).
    - a far plane for the dashcam's world pass (a `Camera::SetFarZ`, with the fog ending there);
    - a cheaper figure pre-pass.
 5. **The 5090 (native Windows):** run `server.py` natively with CUDA torch (README). The model step
-   should drop well below Tokyo's CPU-bound 54 ms. The plain renderer's capture path is native D3D9
+   should drop well below the L4 test host's CPU-bound 54 ms. The plain renderer's capture path is native D3D9
    there and was not measured.
 
 ### Files
@@ -816,8 +816,7 @@ Environment variables:
 
 ### Testing
 
-`gamerun/adviz_real.py` (`keys_adviz_real.sh`; on the 6000 `keys_adviz_real_remix.sh` via
-`/gta2/adviz/advremix_real.sh`) films the core's `ad_test.py` chain:
+`gamerun/adviz_real.py` (`keys_adviz_real.sh`; on the RTX rig `keys_adviz_real_remix.sh`) films the core's `ad_test.py` chain:
 
 - shots every 2.5 s once Auto Drive is on (the `autodrive: on (` line);
 - a 30 fps burst;
@@ -828,7 +827,7 @@ Run it with `AD_EXTRA=badas` for a simulated BADAS brake, and with `GTA2DX9_AD_V
 
 ### Open
 
-- Live model output (`tools/badas_drive/server.py` on Tokyo, venv `/mnt/gta2/badas_drive/venv`, one server per
+- Live model output (`tools/badas_drive/server.py` on the L4 test host, venv `a Python venv with the requirements`, one server per
   game: two renderers on one port restart each other's stream and get no answers) drives the band and the panel
   in runs adlive_d2 and adlive_a4. The scripted chain often ends in first person or classic, between legs.
 - Under Remix the hazard ring is per-frame instances and may smear under RR.
