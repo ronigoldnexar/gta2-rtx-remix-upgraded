@@ -44,6 +44,7 @@
 
 #include "../../src/gta2_map.h"
 #include "beats.h"
+#include "ad_viz.h"
 #include "city_map.h"
 #include "compat.h"
 #include "game_access.h"
@@ -2605,12 +2606,13 @@ void Draw(ImDrawList* dl, IDirect3DDevice9* device, const Values& v, float W, fl
     const float A = an.fade;
     const float u = g_u;
     const float margin = 28.0f * u;
+    const bool adv = AdVizHudTakeover();
     DrawAimLayer(dl, A, W, H);   // QB-6
     const int panelVtx0 = dl->VtxBuffer.Size, panelCmd0 = dl->CmdBuffer.Size;
     {
         LARGE_INTEGER q0, q1;
         QueryPerformanceCounter(&q0);
-        DrawRespect(dl, v, A);   // FIX-HUD-4: the game's part 5, redrawn
+        if (!adv) DrawRespect(dl, v, A);   // FIX-HUD-4: the game's part 5, redrawn
         QueryPerformanceCounter(&q1);
         g_mapStats.respectTicks += q1.QuadPart - q0.QuadPart;
     }
@@ -2626,6 +2628,9 @@ void Draw(ImDrawList* dl, IDirect3DDevice9* device, const Values& v, float W, fl
     }
     float y = margin;
     const float right = W - margin;
+    // AD-VIZ: while Auto Drive is on its HUD takes over (ad_viz.cpp): money, multiplier, lives, weapon, respect,
+    // mini-map and the health bar step aside; the hearts and the wanted stars stay, small.
+    if (!adv) {
     if (v.money >= 0 && GlyphsOn()) {
         // FIX-HUD-5: the game's own gold money digits and its '$', thousands parted by a thin gap.
         std::string m = Thousands(static_cast<long long>(std::llround(an.money)));
@@ -2712,6 +2717,9 @@ void Draw(ImDrawList* dl, IDirect3DDevice9* device, const Values& v, float W, fl
         }
         y += g_fonts.heavyPx + 8 * u;
     }
+    } else {
+        y = margin + 36.0f * u;   // AD-VIZ: the game clock sits top right; hearts and stars under it
+    }
 
     // FIX-HUD-4 (owner request B12): the game's hearts, right-aligned under that line. They are the
     // player's health, as the game counts them (measured in out/fh4_h1 with the game's HUD in a street
@@ -2770,7 +2778,7 @@ void Draw(ImDrawList* dl, IDirect3DDevice9* device, const Values& v, float W, fl
     // in the same shadowed type as the money and lives, with no card behind it (a glass card
     // here read as a dirty patch on the facade behind, pm9-third-ammo-panel-translucent-box-bleeds-into-scene).
     // FIX-HUD-6 (qaf2): in a car with a gun (the kill frenzy's tank) the car's weapon, as classic's part 1.
-    if (v.weapon > 0 || v.carWeapon >= 0) {
+    if (!adv && (v.weapon > 0 || v.carWeapon >= 0)) {
         const float h = 54.0f * u;
         char ammo[24];
         // -1 is a kill frenzy's weapon (the game sets its slot's ammunition to -1): classic writes K.F.
@@ -2923,7 +2931,7 @@ void Draw(ImDrawList* dl, IDirect3DDevice9* device, const Values& v, float W, fl
         const float r = dx * cs + dy * sn, f = dx * sn - dy * cs;
         return ImVec2(pc.x + r * scale, pc.y - f * scale);
     };
-    if (g_cfg.minimap) {
+    if (g_cfg.minimap && !adv) {   // AD-VIZ: no mini-map while Auto Drive is on (its own HUD)
         // A soft shadow round the disc, then the map, then a thin rim.
         dl->AddCircleFilled(ImVec2(mc.x, mc.y + 2 * u), R + 4 * u, Fade(IM_COL32(0, 0, 0, 120), A), 96);
         LARGE_INTEGER q0, q1;
@@ -2998,7 +3006,7 @@ void Draw(ImDrawList* dl, IDirect3DDevice9* device, const Values& v, float W, fl
     }
 
     // Health (and armour, if the game ever tells us) under the map; the car's condition beside.
-    if (v.health >= 0) {
+    if (v.health >= 0 && !adv) {   // AD-VIZ: hearts carry the health while Auto Drive is on
         if (an.lastHealth >= 0 && v.health < an.lastHealth) an.hurt = 1.0f;
         an.lastHealth = v.health;
         const float frac = (std::max)(0.0f, (std::min)(1.0f, v.health / 100.0f));

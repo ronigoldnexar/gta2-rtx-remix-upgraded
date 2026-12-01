@@ -53,7 +53,10 @@ struct Config {
     float look0 = 1.1f, lookK = 0.32f;   // pure-pursuit lookahead: look0 + lookK * speed, blocks
     float steerLead = 0.22f;   // seconds of measured yaw rate taken off the heading error (damping)
     float steerBand = 0.04f;   // radians of heading error left alone
-    float badasRisk = 0.75f;   // [auto_drive] badas_brake_risk
+    float badasRisk = 0.75f;   // [auto_drive] badas_brake_risk (the alert level when a raw risk is read)
+    float badasCautionRisk = 0.5f;   // [auto_drive] badas_caution_risk: ease off from here
+    float badasCautionCap = 0.5f;    // [auto_drive] badas_caution_cap_pct / 100: the cap, a share of the cruise
+    float badasBrakeMps = 2.0f;      // [auto_drive] badas_brake_min_mps: no BADAS full brake below this
     bool lights = true;        // [auto_drive] traffic_lights
     bool yield = true;         // [auto_drive] give_way
     float metres = 4.0f;       // metres a block ([citymap] metres_per_block)
@@ -96,6 +99,9 @@ void LoadConfig() {
         g_cfg.steerLead = IniFloat(ini, "auto_drive", "steer_lead", g_cfg.steerLead);
         g_cfg.steerBand = IniFloat(ini, "auto_drive", "steer_band", g_cfg.steerBand);
         g_cfg.badasRisk = IniFloat(ini, "auto_drive", "badas_brake_risk", 0.75f);
+        g_cfg.badasCautionRisk = IniFloat(ini, "auto_drive", "badas_caution_risk", 0.5f);
+        g_cfg.badasCautionCap = (std::max)(0.1f, (std::min)(1.0f, IniFloat(ini, "auto_drive", "badas_caution_cap_pct", 50.0f) / 100.0f));
+        g_cfg.badasBrakeMps = IniFloat(ini, "auto_drive", "badas_brake_min_mps", 2.0f);
         g_cfg.lights = GetPrivateProfileIntA("auto_drive", "traffic_lights", 1, ini) != 0;
         g_cfg.yield = GetPrivateProfileIntA("auto_drive", "give_way", 1, ini) != 0;
     }
@@ -285,6 +291,22 @@ struct Route {
 };
 Route g_route;
 
+// AUTO-DRIVE: lane cells blocked for good (a wreck, a car that never moves): node -> until when (s, Now()). The search
+// passes round them (a lane change onto a parallel lane, else another way) until they expire.
+std::unordered_map<int, double> g_blocked;
+constexpr double kBlockSeconds = 180.0;
+bool BlockedAvoid(size_t nodes, std::vector<uint8_t>* avoid, int keep) {
+    const double now = Now();
+    avoid->assign(nodes, 0);
+    bool any = false;
+    for (auto it = g_blocked.begin(); it != g_blocked.end();) {
+        if (now > it->second) { it = g_blocked.erase(it); continue; }
+        if (it->first != keep && static_cast<size_t>(it->first) < nodes) { (*avoid)[it->first] = 1; any = true; }
+        ++it;
+    }
+    return any;
+}
+
 void PointAt(const Route& r, float s, float* x, float* y) {
     if (r.x.empty()) { *x = *y = 0; return; }
     if (s <= 0) { *x = r.x[0]; *y = r.y[0]; return; }
@@ -314,6 +336,22 @@ bool Project(const Route& r, float px, float py, float s0, float s1, float* sOut
     return true;
 }
 
+// Marks the route's own lane cells from s0 to s1 blocked for kBlockSeconds.
+int BlockRoute(const Level& L, float s0, float s1, const char* why) {
+    const Route& r = g_route;
+    int n = 0;
+    for (float s = (std::max)(0.0f, s0); s <= s1 && s <= r.length; s += 0.4f) {
+        float x, y; PointAt(r, s, &x, &y);
+        const size_t k = (std::min)(r.z.size() - 1, static_cast<size_t>(std::upper_bound(r.cum.begin(), r.cum.end(), s) - r.cum.begin()));
+        const int node = L.Snap(x, y, r.z[k], citymap::kCar, 0, false);
+        if (node < 0 || node == r.goal) continue;
+        if (!g_blocked.count(node)) ++n;
+        g_blocked[node] = Now() + kBlockSeconds;
+    }
+    Log("autodrive: lane marked blocked for %.0f s (%s): %d cells, s %.1f-%.1f", kBlockSeconds, why, n, s0, s1);
+    return n;
+}
+
 bool Inside(const citymap::Zone& z, float x, float y) { return x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h; }
 
 // The route from (px, py, pz, heading) to the goal node over the graph; false when none.
@@ -336,7 +374,7 @@ bool BuildRoute(const Level& L, float px, float py, float pz, float heading, con
             return 1.0f;
         };
         if (p0.size() > 2 && firstDot(p0) < -0.3f) {
-            int best = -1; float bestCost = r.dist[start] + 30.0f;
+            int best = -1; float bestCost = r.dist[start] + 60.0f;
             for (float ahead = 2.0f; ahead <= 6.0f; ahead += 2.0f) {
                 const int s2 = L.StartNode(px + hx * ahead, py + hy * ahead, pz, heading, citymap::kCar, r.dist);
                 if (s2 < 0 || s2 == start) continue;
@@ -515,6 +553,20 @@ struct Drive {
     float blockerSpeed = 0;
     double carHoldSince = -1;
     double nudgeUntil = 0;
+    float blockerS = 0;              // where along the route the car that holds him stands
+    bool blockAfterReverse = false;  // the lane ahead is to be marked blocked before the next route
+    float lastStuckX = -99, lastStuckY = -99;
+    // BADAS policy (the orchestrator's, 1 Dec): what the model says and what the rules see
+    bool badasAlert = false;         // a fresh alert (or the devtools stand-in)
+    bool badasCaution = false;       // alert or risk_smoothed >= 0.5: ease off, cap the speed
+    float badasRisk = 0;
+    bool obstacle = false;           // the rules' own check: a car or a person in the path within the stopping distance
+    float obstacleGap = 0;
+    const char* obstacleKind = "";
+    const char* badasDecision = "none";
+    double brakeSince = -1, cautionUntil = 0;   // the decisions' hysteresis (the model's 8 Hz outputs flicker)
+    double reverseStart = 0;
+    bool uturnReverse = false;
     int stuckRun = 0;
     double offSince = -1, lastPlan = 0, lastGoalCheck = 0;
     // holds
@@ -548,12 +600,13 @@ std::vector<Other> g_others;
 // devtools
 float g_devDestX = 0, g_devDestY = 0;
 bool g_devDestSet = false, g_devEngage = false, g_devDisengage = false;
+float g_devBlockAhead = 0;
 
 void PollDevtools() {
     static unsigned polls = 0;
     const char* ini = IniPath();
     if (!ini || !ini[0] || (polls++ % 15u) != 0) return;
-    static char lastDest[64] = "\x01", lastOn[16] = "\x01", lastSim[16] = "\x01";
+    static char lastDest[64] = "\x01", lastOn[16] = "\x01", lastSim[16] = "\x01", lastBlock[16] = "\x01";
     char b[64] = {};
     GetPrivateProfileStringA("devtools", "auto_drive_dest", "", b, sizeof b, ini);
     if (strcmp(b, lastDest) != 0) {
@@ -578,6 +631,14 @@ void PollDevtools() {
         const bool first = lastSim[0] == '\x01';
         strncpy(lastSim, b, sizeof lastSim - 1);
         if (!first && atof(b) > 0) { g_d.badasSimUntil = Now() + atof(b); Log("devtools: auto_drive_badas_sim %s s", b); }
+    }
+    // auto_drive_block_ahead=<blocks>: the route's lane that far ahead marked blocked (as for a car that never moves) and
+    // a new route at once: tests the way round
+    GetPrivateProfileStringA("devtools", "auto_drive_block_ahead", "", b, sizeof b, ini);
+    if (strcmp(b, lastBlock) != 0) {
+        const bool first = lastBlock[0] == '\x01';
+        strncpy(lastBlock, b, sizeof lastBlock - 1);
+        if (!first && atof(b) > 0) { g_devBlockAhead = static_cast<float>(atof(b)); Log("devtools: auto_drive_block_ahead %s", b); }
     }
 }
 
@@ -612,11 +673,21 @@ bool PlanFromHere(const char* why) {
     Route& r = g_route;
     const int goal = L->Snap(g_d.destX, g_d.destY, -1.0f, citymap::kCar, 40, true);
     if (goal < 0) { Log("autodrive: no road near the destination %.1f,%.1f", g_d.destX, g_d.destY); r.valid = false; return false; }
-    if (goal != r.goal || r.dist.empty()) {
+    static size_t lastBlocked = static_cast<size_t>(-1);
+    std::vector<uint8_t> avoid;
+    const bool anyBlocked = BlockedAvoid(L->Nodes().size(), &avoid, goal);
+    if (goal != r.goal || r.dist.empty() || anyBlocked || lastBlocked != 0) {
         r.goal = goal;
-        L->CostTo(goal, citymap::kCar, &r.dist, &r.next);
+        L->CostTo(goal, citymap::kCar, &r.dist, &r.next, anyBlocked ? &avoid : nullptr);
+        lastBlocked = anyBlocked ? g_blocked.size() : 0;
     }
-    const bool ok = BuildRoute(*L, g_d.x, g_d.y, g_d.z, g_d.heading, why);
+    bool ok = BuildRoute(*L, g_d.x, g_d.y, g_d.z, g_d.heading, why);
+    if (!ok && anyBlocked) {   // nothing round the blocked lane: through it after all
+        Log("autodrive: no way round the blocked lane: the route goes through it");
+        L->CostTo(goal, citymap::kCar, &r.dist, &r.next);
+        lastBlocked = 0;
+        ok = BuildRoute(*L, g_d.x, g_d.y, g_d.z, g_d.heading, why);
+    }
     if (ok) { ++g_state.replans; ++g_state.serial; TrackRoute(g_d.x, g_d.y, g_d.z); g_d.offAtPlan = r.off; }
     g_d.lastPlan = Now();
     return ok;
@@ -729,6 +800,8 @@ float PlanSpeed(double now) {
     const float hx = std::sin(d.heading), hy = -std::cos(d.heading);
     const bool pedsIgnored = now < d.pedIgnoreUntil;
     d.blockerCrossing = false; d.blockerSpeed = 9.0f;
+    d.obstacle = false; d.obstacleGap = 99.0f; d.obstacleKind = "";
+    const float stopDist = v * v / (2.0f * g_cfg.decel) + 1.0f;   // blocks: braking from here, and a block to spare
     for (const Other& o : g_others) {
         if (std::fabs(o.z - d.z) > 0.9f) continue;
         if (o.ped && pedsIgnored) continue;
@@ -747,6 +820,10 @@ float PlanSpeed(double now) {
             if (Project(r, o.x + o.vx * 0.8f, o.y + o.vy * 0.8f, r.s - 0.2f, r.s + 12.0f, &s2, &off2) && off2 < off && off2 <= halfWidth) { so = s2; off = off2; }
         }
         if (off > halfWidth || so < r.s - 0.2f) continue;
+        {   // the rules' own obstacle check for the BADAS policy: in the path within the stopping distance
+            const float gapNow = so - r.s - (o.ped ? 0.75f : 1.15f);
+            if (gapNow < stopDist && gapNow < d.obstacleGap) { d.obstacle = true; d.obstacleGap = gapNow; d.obstacleKind = o.ped ? "person" : "car"; }
+        }
         // the route's direction there, for the other's speed along it
         float ax, ay, bx, by;
         PointAt(r, so - 0.2f, &ax, &ay); PointAt(r, so + 0.2f, &bx, &by);
@@ -760,6 +837,7 @@ float PlanSpeed(double now) {
             const float tx = (bx - ax) / tn, ty = (by - ay) / tn;
             d.blockerCrossing = std::fabs(o.hx * ty - o.hy * tx) > 0.7f;
             d.blockerSpeed = o.speed;
+            d.blockerS = so;
         }
         limit(lim, o.ped ? "pedestrian" : "car ahead");
     }
@@ -832,7 +910,9 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
     if (std::hypot(tx - d.x, ty - d.y) < 0.05f) return 0;
     // facing well away from the route (a start the wrong way round, a spin): back round towards it
     if (std::fabs(alpha) > 1.9f && v < 2.0f && now > d.reverseUntil && now > d.forwardTurnUntil) {
-        d.reverseUntil = now + 1.1;
+        d.reverseUntil = now + 1.8;
+        d.reverseStart = now;
+        d.uturnReverse = true;
         d.reverseSteer = alpha > 0 ? -1 : 1;   // reversing with the wheel the other way swings the nose to the target
         Log("autodrive: facing %.0f deg off the route at %.1f,%.1f: backing round", alpha * 180 / kPi, d.x, d.y);
     }
@@ -853,6 +933,12 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
                 break;
             }
         }
+    }
+    // the backing leg of the three-point turn ends as soon as the nose points within 65 degrees of the route
+    if (now < d.reverseUntil && d.uturnReverse && now - d.reverseStart > 0.4 && std::fabs(alpha) < 1.13f) {
+        Log("autodrive: three-point turn: lined up after %.1f s backing (%.0f deg off), forward", now - d.reverseStart, alpha * 180 / kPi);
+        d.reverseUntil = now; d.uturnReverse = false;
+        d.forwardTurnUntil = now + 1.0;
     }
     if (now < d.reverseUntil) {
         keys |= kDown;
@@ -910,17 +996,56 @@ void UpdateBadas(double now) {
     const bool online = fresh || now - d.badasLastFresh < 0.5;
     if (online != g_state.badasOnline) Log("autodrive: BADAS %s", online ? "online" : "offline (driving on the rules alone)");
     g_state.badasOnline = online;
-    bool want = sim || (fresh && (o.alert != 0 || o.risk_smoothed >= g_cfg.badasRisk));
-    // hold the brake until a fresh output clears it (a stale one does not)
-    if (d.badasBraking && !fresh && online && !sim) want = true;
-    if (want && !d.badasBraking) {
-        ++g_state.badasInterventions;
-        Log("autodrive: BADAS brake ON #%d at %.2f,%.2f v %.2f blocks/s: %s seq %u risk_q %.3f smoothed %.3f alert %d", g_state.badasInterventions, d.x,
-            d.y, d.vf, sim ? "simulated (devtools)" : "model", o.seq, o.risk_q, o.risk_smoothed, o.alert);
-    } else if (!want && d.badasBraking) {
-        Log("autodrive: BADAS brake off at %.2f,%.2f v %.2f (seq %u risk %.3f alert %d)", d.x, d.y, d.vf, o.seq, o.risk_smoothed, o.alert);
+    // what the model says; held until a fresh output says otherwise (a stale one changes nothing)
+    if (fresh || sim || !online) {
+        d.badasAlert = sim || (fresh && (o.alert != 0 || o.risk_smoothed >= g_cfg.badasRisk));
+        d.badasCaution = d.badasAlert || (fresh && o.risk_smoothed >= g_cfg.badasCautionRisk);
+        d.badasRisk = sim ? 1.0f : o.risk_smoothed;
+        if (!online && !sim) { d.badasAlert = d.badasCaution = false; }
     }
-    d.badasBraking = want;
+    d.badasSeq = o.seq;
+}
+
+// The BADAS policy (1 Dec, from the in-game evaluation: the shipped 5 % point catches ~24 % of collisions and
+// alerts ~1.1 times a minute in normal driving): the rules stay primary. A full brake only when the model's alert
+// and the rules' own obstacle check agree (a car or a person in the path within the stopping distance) and he is
+// faster than 2 m/s (kept, once begun, while both hold); the model alone (an alert, or risk_smoothed >= 0.5) eases
+// off to a speed cap, half the cruise, until it clears. Every change of decision is logged with its reason.
+const char* BadasDecide(double now, float* vt) {
+    Drive& d = g_d;
+    const float mps = d.vf * g_cfg.metres;
+    const char* dec = "none";
+    char why[160];
+    why[0] = 0;
+    // hysteresis: a full brake, once begun, holds at least 0.5 s while the obstacle is still there; the caution cap
+    // holds 1.5 s past the model's last word for it
+    const bool brakeNow = d.badasAlert && d.obstacle && (mps > g_cfg.badasBrakeMps || (d.badasBraking && d.vf > 0.05f));
+    const bool brakeHeld = d.badasBraking && d.obstacle && d.vf > 0.05f && now - d.brakeSince < 0.5;
+    if (d.badasCaution) d.cautionUntil = now + 1.5;
+    if (brakeNow || brakeHeld) {
+        if (!d.badasBraking) d.brakeSince = now;
+        dec = "full brake";
+        snprintf(why, sizeof why, "alert (risk %.2f) and a %s %.1f m ahead in the path, inside the stopping distance, at %.1f m/s", d.badasRisk,
+                 d.obstacleKind, (std::max)(0.0f, d.obstacleGap) * g_cfg.metres, mps);
+    } else if (d.badasCaution || now < d.cautionUntil) {
+        dec = "caution";
+        const float cap = g_cfg.cruise * g_cfg.badasCautionCap;
+        if (*vt > cap) { *vt = cap; d.hold = "badas caution"; }
+        if (d.badasAlert && d.obstacle) snprintf(why, sizeof why, "alert and a %s in the path, but only %.1f m/s: the rules handle it; speed cap %.0f km/h", d.obstacleKind, mps, cap * g_cfg.metres * 3.6f);
+        else if (d.badasAlert) snprintf(why, sizeof why, "alert (risk %.2f) with nothing in the path within the stopping distance: ease off, cap %.0f km/h", d.badasRisk, cap * g_cfg.metres * 3.6f);
+        else if (d.badasCaution) snprintf(why, sizeof why, "risk %.2f >= %.2f: ease off, cap %.0f km/h", d.badasRisk, g_cfg.badasCautionRisk, cap * g_cfg.metres * 3.6f);
+        else snprintf(why, sizeof why, "the model has cleared: the cap held 1.5 s more (cap %.0f km/h)", cap * g_cfg.metres * 3.6f);
+    }
+    if (strcmp(dec, d.badasDecision) != 0) {
+        if (!strcmp(dec, "full brake")) ++g_state.badasInterventions;
+        if (!strcmp(dec, "caution")) ++g_state.badasCautions;
+        Log("autodrive: BADAS decision %s -> %s at %.2f,%.2f: %s (risk %.2f, seq %u)", d.badasDecision, dec, d.x, d.y,
+            why[0] ? why : "cleared", d.badasRisk, d.badasSeq);
+        d.badasDecision = dec;
+    }
+    d.badasBraking = !strcmp(dec, "full brake");
+    g_state.badasCaution = !strcmp(dec, "caution");
+    return dec;
 }
 
 }  // namespace
@@ -1031,6 +1156,11 @@ void AutoDriveUpdate(bool worldLoaded) {
     } else {
         g_d.offSince = -1;
     }
+    if (g_devBlockAhead > 0 && CityMapLevel()) {
+        BlockRoute(*CityMapLevel(), r.s + g_devBlockAhead, r.s + g_devBlockAhead + 1.0f, "devtools");
+        g_devBlockAhead = 0;
+        PlanFromHere("round a blocked lane");
+    }
     // a moving target (a mission's car): follow it
     if (!strcmp(g_d.source, "objective") && now - g_d.lastGoalCheck > 2.0) {
         g_d.lastGoalCheck = now;
@@ -1060,6 +1190,7 @@ void AutoDriveUpdate(bool worldLoaded) {
     unsigned keys = Steer(vt, now, dt, &alpha);
     const bool reversing = now < g_d.reverseUntil;
     AutoDriveMode mode = reversing && g_d.stuckRun > 0 ? AutoDriveMode::Stuck : AutoDriveMode::Driving;
+    BadasDecide(now, &vt);   // may cap vt (caution) or call for a full brake
     if (!reversing) keys |= Throttle(vt, alpha);
     if (g_d.badasBraking) {
         // full brake, overriding the planner (and a back-up manoeuvre)
@@ -1082,6 +1213,8 @@ void AutoDriveUpdate(bool worldLoaded) {
             deadlock = true;
             g_d.carHoldSince = -1;
             Log("autodrive: held %.0f s by a car that does not move (%s): backing up", held, g_d.blockerCrossing ? "standing across his way" : "in his lane");
+            // a car standing in his lane for good: mark that stretch blocked, so the next route goes round it
+            if (!g_d.blockerCrossing && CityMapLevel()) BlockRoute(*CityMapLevel(), g_d.blockerS - 0.6f, g_d.blockerS + 0.8f, "a car that never moves");
         }
     } else if (strcmp(g_d.hold, "car ahead") != 0 || std::fabs(g_d.vf) > 0.5f) {
         g_d.carHoldSince = -1;
@@ -1094,7 +1227,12 @@ void AutoDriveUpdate(bool worldLoaded) {
     } else if (now - g_d.anchorT > 3.0) {
         ++g_state.stuckEvents;
         ++g_d.stuckRun;
+        // stuck again at the same spot: the lane just ahead is not passable (a wreck, a jam that never clears): blocked
+        if (!deadlock && g_d.stuckRun >= 2 && std::hypot(g_d.x - g_d.lastStuckX, g_d.y - g_d.lastStuckY) < 3.0f && CityMapLevel())
+            BlockRoute(*CityMapLevel(), r.s + 0.4f, r.s + 2.0f, "stuck twice at the same spot");
+        g_d.lastStuckX = g_d.x; g_d.lastStuckY = g_d.y;
         g_d.reverseUntil = now + 1.3;
+        g_d.uturnReverse = false;
         g_d.reverseSteer = alpha > 0 ? -1 : 1;
         Log("autodrive: stuck #%d at %.2f,%.2f (hold '%s', alpha %.0f): backing up, then a new route", g_state.stuckEvents, g_d.x, g_d.y, g_d.hold,
             alpha * 180 / kPi);

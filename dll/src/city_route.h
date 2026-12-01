@@ -57,7 +57,8 @@ public:
     // to the main strongly connected network. zHint < 0: the topmost surface of each cell.
     int Snap(float fx, float fy, float zHint, Mode m, int radius, bool mainOnly) const;
     // The cost of every node to the goal and its next hop (the backward search).
-    void CostTo(int goal, Mode m, std::vector<float>* dist, std::vector<int>* next) const;
+    // avoid (AUTO-DRIVE: lanes blocked for good): nodes with a non-zero entry are never passed through.
+    void CostTo(int goal, Mode m, std::vector<float>* dist, std::vector<int>* next, const std::vector<uint8_t>* avoid = nullptr) const;
     // The node to start from near the player: reaching the goal, lined up with his heading (radians,
     // 0 north; NaN unknown). -1 when nothing within 24 cells reaches it.
     int StartNode(float px, float py, float pz, float heading, Mode m, const std::vector<float>& dist) const;

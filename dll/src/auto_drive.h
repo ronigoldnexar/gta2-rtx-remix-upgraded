@@ -10,9 +10,10 @@
 // game's traffic lights), pressing only the keys a player would (Up, Down, Left, Right, Space) through
 // the DirectInput filter in view_modes.cpp. The game's physics drive the car: nothing is moved.
 //
-// BADAS (badas_link.h, another module): while its alert is up (or risk_smoothed >= the brake level)
-// the planner is overridden with a full brake; with no fresh output for 0.5 s it drives on the rules
-// alone and the state says BADAS is offline.
+// BADAS (badas_link.h, another module) is a second opinion; the rules stay primary. A full brake only when
+// its alert and the rules' own obstacle check (a car or a person in the path within the stopping distance)
+// agree and the car is faster than 2 m/s; the model alone (alert, or risk_smoothed >= 0.5) caps the speed at
+// half the cruise until it clears. With no fresh output for 0.5 s the state says BADAS is offline.
 //
 // [auto_drive] in gta2dx9.ini, enabled=0 by default. Needs [citymap] enabled=1 (the graph).
 #pragma once
@@ -26,7 +27,7 @@ enum class AutoDriveMode : int {
     Off = 0,
     Driving,       // on the route (including slowing or holding for traffic: see AutoDriveState::hold)
     Arrived,       // stopped at the destination (shown a few seconds, then Off)
-    BadasBrake,    // full brake: BADAS alert or risk over the brake level
+    BadasBrake,    // full brake: the BADAS alert and the rules' own obstacle check agree (above 2 m/s)
     Stuck,         // no progress for 3 s: backing up, then a new route
 };
 
@@ -39,10 +40,13 @@ struct AutoDriveState {
     float cruiseMps = 0.0f;        // [auto_drive] cruise_kmh in m/s
     float destX = 0.0f, destY = 0.0f;   // the destination in the game's frame (blocks: x east, y south)
     const char* hold = "";         // what limits the speed now: "", "corner", "destination", "car ahead",
-                                   // "pedestrian", "give way", "red light", "badas", "reversing"
+                                   // "pedestrian", "give way", "red light", "badas" (full brake),
+                                   // "badas caution" (the model alone: the speed cap), "nudging", "reversing"
     const char* destSource = "";   // "map", "objective", "devtools"
     float metresPerBlock = 4.0f;   // the read-outs' scale (the city map's)
-    int badasInterventions = 0;    // this drive
+    int badasInterventions = 0;    // BADAS full brakes this drive (alert and the rules' obstacle check agreed)
+    int badasCautions = 0;         // BADAS speed caps this drive (the model alone: ease off, no hard stop)
+    bool badasCaution = false;     // the BADAS speed cap is on now
     int stuckEvents = 0, replans = 0, hits = 0;
     uint32_t serial = 0;           // bumped at every new route (the polyline changed)
 };
