@@ -124,6 +124,11 @@ struct Config {
     float remixRail = 0.07f;  // viz_remix_rail_milli / 1000: Remix rail and chevron width, blocks
     float remixLift = 0.08f;  // viz_remix_lift_milli / 1000: extra lift off the road under Remix (its rays' offset and the
                               // road materials' relief swallowed strips 0.025 block up: only their light showed)
+    int remixState = 2;       // viz_remix_state (dev): the instance's draw state: 0 none (renders only its light), 1 the
+                              // wet layer's opaque probe-board state (texture alpha), 2 the same with the alpha from the factor
+    bool remixTest = false;   // viz_remix_test (dev): a standing 1.6 x 1.5 block emissive panel 4 blocks ahead of the car
+    bool remixTex = true;     // viz_remix_tex (dev): the materials carry a white albedo texture and the draw call's alpha state
+    bool remixMesh = true;    // viz_remix_mesh (dev): 1 one still mesh per layer; 0 an instance per segment (smeared by RR)
     int remixFill = 3;        // viz_remix_fill: 0 rails only; n: a dim solid fill between them, n brightness steps below the rails
     bool mockDrive = false;   // viz_mock_drive (dev): Auto Drive counts as on at the wheel (until auto_drive.h)
     bool screenFallback = false;   // viz_screen (dev): draw the ribbon in screen space (as without Remix instances)
@@ -157,6 +162,10 @@ void ReadConfig() {
         c.remixPct = (std::max)(5, (std::min)(1000, I("viz_remix_emissive_pct", 100)));
         c.remixRail = (std::max)(10, (std::min)(400, I("viz_remix_rail_milli", 70))) / 1000.0f;
         c.remixFill = (std::max)(0, (std::min)(6, I("viz_remix_fill", 3)));
+        c.remixMesh = I("viz_remix_mesh", 1) != 0;
+        c.remixTex = I("viz_remix_tex", 1) != 0;
+        c.remixTest = I("viz_remix_test", 0) != 0;
+        c.remixState = (std::max)(0, (std::min)(2, I("viz_remix_state", 2)));
         c.remixLift = (std::max)(0, (std::min)(500, I("viz_remix_lift_milli", 80))) / 1000.0f;
         c.mockDrive = I("viz_mock_drive", 0) != 0;
         c.screenFallback = I("viz_screen", 0) != 0;
@@ -1138,7 +1147,37 @@ Rgb PaletteColour(int pal) {
     return {1.0f, 0.14f, 0.12f};
 }
 
+// A small white texture for the materials' albedo: the remix_wet fog slabs that render under Ray Reconstruction
+// have one (and the draw call's alpha state); untextured emissive API materials lit the road but were not seen.
+void ClearRemixLayers();
+std::wstring g_whitePath;
+bool g_whiteTried = false;
+const wchar_t* WhiteTexture() {
+    if (g_whiteTried) return g_whitePath.empty() ? nullptr : g_whitePath.c_str();
+    g_whiteTried = true;
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\gta2dx9_cache";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring path = dir + L"\\adviz_white.dds";
+    const int n = 4;
+    uint32_t header[32] = {};
+    header[0] = 0x20534444; header[1] = 124; header[2] = 0x100F; header[3] = n; header[4] = n; header[5] = n * 4;
+    header[19] = 32; header[20] = 0x41; header[22] = 32;
+    header[23] = 0x00FF0000; header[24] = 0x0000FF00; header[25] = 0x000000FF; header[26] = 0xFF000000; header[27] = 0x1000;
+    std::vector<uint8_t> px(static_cast<size_t>(n) * n * 4, 0xFF);
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) { Log("ad viz: the white texture could not be written"); return nullptr; }
+    const bool ok = fwrite(header, 4, 32, f) == 32 && fwrite(px.data(), 1, px.size(), f) == px.size();
+    fclose(f);
+    if (ok) g_whitePath = path;
+    return ok ? g_whitePath.c_str() : nullptr;
+}
+
 RemixPiece* Piece(int pal, int level) {
+    static int texWas = -1;
+    if (texWas != (g_cfg.remixTex ? 1 : 0)) { texWas = g_cfg.remixTex ? 1 : 0; g_rx.clear(); ClearRemixLayers(); }
     if (g_rxPct != g_cfg.remixPct) {
         // a changed emission makes new materials (the old ones stay with the runtime; this is a dev knob)
         g_rx.clear();
@@ -1156,11 +1195,12 @@ RemixPiece* Piece(int pal, int level) {
     op.opacityConstant = 1.0f;
     op.roughnessConstant = 0.9f;
     op.metallicConstant = 0.0f;
-    op.useDrawCallAlphaState = 0;
+    op.useDrawCallAlphaState = g_cfg.remixTex ? 1 : 0;
     remixapi_MaterialInfo info = {};
     info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
     info.pNext = &op;
-    info.hash = 0x4144564900000000ull ^ (static_cast<uint64_t>(g_rxPct) << 20) ^ static_cast<uint64_t>(key);
+    info.hash = 0x4144564900000000ull ^ (static_cast<uint64_t>(g_rxPct) << 20) ^ static_cast<uint64_t>(key) ^ (g_cfg.remixTex ? 0x80000000ull : 0);
+    if (g_cfg.remixTex) info.albedoTexture = WhiteTexture();
     info.emissiveColorConstant = {c.r, c.g, c.b};
     info.emissiveIntensity = kI[level] * g_rxPct / 100.0f;
     info.filterMode = 1; info.wrapModeU = 2; info.wrapModeV = 2;
@@ -1199,6 +1239,82 @@ RemixPiece* Piece(int pal, int level) {
 }
 
 // A flat quad from a to b (`w` wide across, lying on the road) or, with up=true, standing (across horizontal).
+// Batch mode (viz_remix_mesh=1, the default): the quads go into one mesh per layer, one surface per colour and
+// brightness step, rebuilt only when its shape changes (a new BADAS output, a risk step, the route moving on) and
+// drawn once a frame where it lies. Per-segment instances that change every frame (rn3-rn6) came out of Ray
+// Reconstruction as a smear of light on the road and no visible strip: its history cannot follow a hundred anonymous
+// instances that move each frame, as with the rain drops (docs/weather.md); a mesh that holds still between updates
+// keeps its history.
+bool g_rxBatching = false;
+std::map<int, std::vector<remixapi_HardcodedVertex>> g_rxBatch;
+uint64_t g_rxMeshSerial = 0;
+struct DeadMesh { remixapi_MeshHandle h; int frame; };
+std::vector<DeadMesh> g_rxDead;
+int g_rxFrame = 0;
+
+void BeginBatch() { g_rxBatching = true; g_rxBatch.clear(); }
+
+remixapi_MeshHandle EndBatch(int slot) {
+    g_rxBatching = false;
+    std::vector<remixapi_MeshInfoSurfaceTriangles> surfaces;
+    std::vector<std::vector<uint32_t>> indices;
+    surfaces.reserve(g_rxBatch.size());
+    indices.reserve(g_rxBatch.size());
+    for (auto& kv : g_rxBatch) {
+        RemixPiece* p = Piece(kv.first / kLevels, kv.first % kLevels);
+        if (!p || !p->mat || kv.second.empty()) continue;
+        indices.emplace_back();
+        std::vector<uint32_t>& idx = indices.back();
+        for (uint32_t q = 0; q < kv.second.size() / 4; ++q) {
+            const uint32_t b = q * 4, t[6] = {b, b + 2, b + 1, b, b + 3, b + 2};
+            idx.insert(idx.end(), t, t + 6);
+        }
+        remixapi_MeshInfoSurfaceTriangles sf = {};
+        sf.vertices_values = kv.second.data(); sf.vertices_count = kv.second.size();
+        sf.indices_values = idx.data(); sf.indices_count = idx.size();
+        sf.skinning_hasvalue = 0; sf.material = p->mat;
+        surfaces.push_back(sf);
+    }
+    g_rxBatch.clear();
+    if (surfaces.empty()) return nullptr;
+    remixapi_MeshInfo mesh = {};
+    mesh.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO;
+    mesh.hash = 0x4144564200000000ull ^ (static_cast<uint64_t>(slot) << 28) ^ (++g_rxMeshSerial);
+    mesh.surfaces_values = surfaces.data(); mesh.surfaces_count = surfaces.size();
+    remixapi_MeshHandle h = nullptr;
+    if (RemixApi()->CreateMesh(&mesh, &h) != REMIXAPI_ERROR_CODE_SUCCESS) {
+        if (g_rxFailed++ < 6) Log("ad viz: Remix layer mesh %d refused", slot);
+        return nullptr;
+    }
+    return h;
+}
+
+void RetireMesh(remixapi_MeshHandle h) { if (h) g_rxDead.push_back({h, g_rxFrame}); }
+
+void ReapMeshes() {
+    for (size_t i = 0; i < g_rxDead.size();) {
+        if (g_rxFrame - g_rxDead[i].frame > 4) {
+            if (RemixApi()->DestroyMesh) RemixApi()->DestroyMesh(g_rxDead[i].h);
+            g_rxDead[i] = g_rxDead.back(); g_rxDead.pop_back();
+        } else ++i;
+    }
+}
+
+void FillDrawState(remixapi_InstanceInfo* inst, remixapi_InstanceInfoBlendEXT* b);
+
+void DrawLayer(remixapi_MeshHandle h) {
+    if (!h) return;
+    remixapi_InstanceInfo inst = {};
+    inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+    inst.mesh = h;
+    inst.doubleSided = 1;
+    remixapi_InstanceInfoBlendEXT b = {};
+    FillDrawState(&inst, &b);
+    for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = r == c ? 1.0f : 0.0f;
+    RemixApi()->DrawInstance(&inst);
+    ++g_rxInstances;
+}
+
 void RxQuad(int pal, int level, float ax, float ay, float az, float bx, float by, float bz, float w, bool standing = false) {
     level = (std::max)(0, (std::min)(kLevels - 1, level));
     RemixPiece* p = Piece(pal, level);
@@ -1224,15 +1340,63 @@ void RxQuad(int pal, int level, float ax, float ay, float az, float bx, float by
     const float ns = 0.02f / nl;   // the unit quad has no thickness; keep the matrix invertible
     nx *= ns; ny *= ns; nz *= ns;
     if (ny < 0.0f) { nx = -nx; ny = -ny; nz = -nz; }
+    if (g_rxBatching) {
+        std::vector<remixapi_HardcodedVertex>& v = g_rxBatch[pal * kLevels + level];
+        const float nn = std::sqrt(nx * nx + ny * ny + nz * nz);
+        const float px[4] = {-0.5f, 0.5f, 0.5f, -0.5f}, pz[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        for (int k = 0; k < 4; ++k) {
+            remixapi_HardcodedVertex q = {};
+            q.position[0] = ax + cx * px[k] + dx * pz[k];
+            q.position[1] = ay + cy * px[k] + dy * pz[k];
+            q.position[2] = az + cz * px[k] + dz * pz[k];
+            q.normal[0] = nx / nn; q.normal[1] = ny / nn; q.normal[2] = nz / nn;
+            q.texcoord[0] = px[k] + 0.5f; q.texcoord[1] = pz[k];
+            q.color = 0xFFFFFFFFu;
+            v.push_back(q);
+        }
+        return;
+    }
     remixapi_InstanceInfo inst = {};
     inst.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
     inst.mesh = p->mesh;
     inst.doubleSided = 1;
+    // Without a draw state the instance lights the road but is not seen itself (rn3-rn5: only the glow on the
+    // asphalt): the remix_wet probe board's opaque state (remix_wet.cpp Draw: colour = texture modulate, blend
+    // ONE/ZERO, alpha test on, ref 1).
+    remixapi_InstanceInfoBlendEXT b = {};
+    FillDrawState(&inst, &b);
     remixapi_Transform& T = inst.transform;
     const float col0[3] = {cx, cy, cz}, col1[3] = {nx, ny, nz}, col2[3] = {dx, dy, dz}, o[3] = {ax, ay, az};
     for (int r = 0; r < 3; ++r) { T.matrix[r][0] = col0[r]; T.matrix[r][1] = col1[r]; T.matrix[r][2] = col2[r]; T.matrix[r][3] = o[r]; }
     RemixApi()->DrawInstance(&inst);
     ++g_rxInstances;
+}
+
+void FillDrawState(remixapi_InstanceInfo* inst, remixapi_InstanceInfoBlendEXT* b) {
+    if (g_cfg.remixState > 0) {
+        b->sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT;
+        b->alphaTestEnabled = 1;
+        b->alphaTestReferenceValue = 1;
+        b->alphaTestCompareOp = 6;
+        b->alphaBlendEnabled = 0;
+        b->srcColorBlendFactor = 1;
+        b->dstColorBlendFactor = 0;
+        b->colorBlendOp = 0;
+        b->srcAlphaBlendFactor = 1;
+        b->dstAlphaBlendFactor = 0;
+        b->alphaBlendOp = 0;
+        b->writeMask = 0xFFFFFFFFu;
+        b->textureColorArg1Source = 1;
+        b->textureColorArg2Source = 0;
+        b->textureColorOperation = 3;
+        b->textureAlphaArg1Source = g_cfg.remixState == 2 ? 3 : 1;
+        b->textureAlphaArg2Source = 0;
+        b->textureAlphaOperation = 1;
+        b->tFactor = 0xFFFFFFFFu;
+        b->isTextureFactorBlend = 0;
+        b->isVertexColorBakedLighting = 0;
+        inst->pNext = b;
+    }
 }
 
 int RiskBucket(float r) { return (std::max)(0, (std::min)(kBuckets - 1, static_cast<int>(Clamp01(r) * kBuckets))); }
@@ -1244,15 +1408,7 @@ int FadeLevel(float fade, int base) {
     return (std::min)(kLevels - 1, l);
 }
 
-void DrawRemix() {
-    const Shapes& S = g_shapes;
-    if (!RemixApiHasInstances()) return;
-    g_rxInstances = 0;
-    float el = 0.0f, az = 0.0f;
-    TimeOfDayAngles(&el, &az);
-    const bool day = el > 2.0f;
-    const int base = day ? 0 : 2;   // rtx.emissiveIntensity is cut to a fifth by day (remix_day_emissive_percent)
-    const int bucket = RiskBucket(g_riskShown);
+void EmitRibbonLayer(const Shapes& S, int base, int bucket, float flow) {
     const float len = S.ribbon.empty() ? 1.0f : S.ribbon.back().s;
     // the ribbon: two rails, a dim solid fill between them (viz_remix_fill steps under the rails) and the flowing chevrons
     const float rw = g_cfg.remixRail;
@@ -1272,7 +1428,7 @@ void DrawRemix() {
             if (g_cfg.remixFill > 0 && lv + g_cfg.remixFill < kLevels)
                 RxQuad(kPalRisk + bucket, lv + g_cfg.remixFill, a.x, a.y, a.z, b.x, b.y, b.z, (ha + hb) * 2.0f * 0.5f - rw);
         }
-        if (!S.stub) Chevrons(S.ribbon, 0.9f, S.flow, hw0 * 0.6f, hw0 * 0.65f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
+        if (!S.stub) Chevrons(S.ribbon, 0.9f, flow, hw0 * 0.6f, hw0 * 0.65f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
             const int lv = FadeLevel(Smooth(u / 0.08f) * std::pow(Clamp01(1.0f - u), 1.1f), base);
             if (lv < 0) return;
             RxQuad(kPalPale + bucket, lv, ax, y + 0.008f, az2, tx, y + 0.008f, tz, rw * 0.8f);
@@ -1299,9 +1455,13 @@ void DrawRemix() {
         if (lv < 0) continue;
         RxQuad(kPalPale + bucket, lv, p.x - p.lz * 0.05f, p.y, p.z + p.lx * 0.05f, p.x + p.lz * 0.05f, p.y, p.z - p.lx * 0.05f, 0.06f);
     }
+}
+
+void EmitRouteLayer(const Shapes& S, int base, float flow) {
+    const float rw = g_cfg.remixRail;
     // the route chevrons
     if (S.route.size() >= 2) {
-        Chevrons(S.route, 1.3f, S.flow * 0.5f, 0.16f, 0.2f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
+        Chevrons(S.route, 1.3f, flow, 0.16f, 0.2f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
             const int lv = FadeLevel(Smooth(u / 0.1f) * std::pow(Clamp01(1.0f - u), 0.7f), base + 2);
             if (lv < 0) return;
             RxQuad(kPalRoute, lv, ax, y, az2, tx, y, tz, rw * 0.8f);
@@ -1320,6 +1480,9 @@ void DrawRemix() {
             }
         }
     }
+}
+
+void EmitHazard(int base) {
     // the hazard outline
     if (g_haz.valid && g_haz.weight > 0.1f) {
         const bool blink = std::sin(static_cast<float>(g_gameT) * 10.0f) > -0.3f;
@@ -1337,6 +1500,58 @@ void DrawRemix() {
             const int j = (k + 1) & 3;
             RxQuad(kPalHaz, base + (blink ? 0 : 2), cx[k], gy, cz[k], cx[j], gy, cz[j], 0.05f);
         }
+    }
+}
+
+remixapi_MeshHandle g_rxLayer[2] = {nullptr, nullptr};
+void ClearRemixLayers() { for (auto& h : g_rxLayer) { RetireMesh(h); h = nullptr; } }
+
+void DrawRemix() {
+    const Shapes& S = g_shapes;
+    if (!RemixApiHasInstances()) return;
+    g_rxInstances = 0;
+    ++g_rxFrame;
+    ReapMeshes();
+    float el = 0.0f, az = 0.0f;
+    TimeOfDayAngles(&el, &az);
+    const bool day = el > 2.0f;
+    const int base = day ? 0 : 2;   // rtx.emissiveIntensity is cut to a fifth by day (remix_day_emissive_percent)
+    const int bucket = RiskBucket(g_riskShown);
+    if (!g_cfg.remixMesh) {
+        ClearRemixLayers();
+        EmitRibbonLayer(S, base, bucket, S.flow);
+        EmitRouteLayer(S, base, S.flow * 0.5f);
+    } else {
+        // the ribbon layer: rebuilt on a new output, a risk step, a stub change, a day/night change, or once a second
+        static uint32_t seq = 0; static int bk = -1, bs = -1, stub = -1, built = -1000;
+        if (!g_rxLayer[0] || seq != g_cur.seq || bk != bucket || bs != base || stub != (S.stub ? 1 : 0) || g_rxFrame - built > 30) {
+            seq = g_cur.seq; bk = bucket; bs = base; stub = S.stub ? 1 : 0; built = g_rxFrame;
+            BeginBatch();
+            EmitRibbonLayer(S, base, bucket, 0.45f);
+            RetireMesh(g_rxLayer[0]);
+            g_rxLayer[0] = EndBatch(0);
+        }
+        // the route layer: every 1.5 s or on a jump; chevrons kept on world positions (their phase from the route's end)
+        static int builtR = -1000; static float rx0 = 1e9f, rz0 = 1e9f; static int rbs = -1;
+        const float rmoved = S.route.empty() ? 0.0f : std::hypot(S.route[0].x - rx0, S.route[0].z - rz0);
+        if (g_rxFrame - builtR > 45 || rmoved > 4.0f || rbs != base || (!g_rxLayer[1] && (S.route.size() >= 2 || S.beacon))) {
+            builtR = g_rxFrame; rbs = base;
+            rx0 = S.route.empty() ? 1e9f : S.route[0].x; rz0 = S.route.empty() ? 1e9f : S.route[0].z;
+            const float remaining = g_ad.remainingBlocks > 0.0f ? g_ad.remainingBlocks : 0.0f;
+            const float startS = S.route.empty() ? 0.0f : (std::max)(1.5f, S.ribbon.empty() ? 1.5f : S.ribbon.back().s * 0.7f);
+            const float phase = 1.3f - std::fmod((std::max)(0.0f, remaining - startS), 1.3f);
+            BeginBatch();
+            EmitRouteLayer(S, base, phase);
+            RetireMesh(g_rxLayer[1]);
+            g_rxLayer[1] = EndBatch(1);
+        }
+        DrawLayer(g_rxLayer[0]);
+        DrawLayer(g_rxLayer[1]);
+    }
+    EmitHazard(base);
+    if (g_cfg.remixTest) {
+        const float tx = g_pose.x + g_pose.nx * 4.0f, tz = g_pose.z + g_pose.nz * 4.0f;
+        RxQuad(kPalDest, 1, tx, g_pose.y + 0.1f, tz, tx, g_pose.y + 1.6f, tz, 1.6f, true);
     }
     static double lastLog = 0.0;
     const double now = NowSec();
@@ -1367,7 +1582,7 @@ void Tick(int frame) {
     g_riskShown += (riskWant - g_riskShown) * (1.0f - std::exp(-dt / 0.35f));
     g_alertShown += ((g_badasOnline && g_cur.alert ? 1.0f : 0.0f) - g_alertShown) * (1.0f - std::exp(-dt / 0.2f));
     g_brakeShown += ((g_ad.state == AdState::Braking ? 1.0f : 0.0f) - g_brakeShown) * (1.0f - std::exp(-dt / 0.15f));
-    if (!g_active) { g_shapes = Shapes(); g_haz.valid = false; g_haz.weight = 0.0f; return; }
+    if (!g_active) { g_shapes = Shapes(); g_haz.valid = false; g_haz.weight = 0.0f; ClearRemixLayers(); return; }
     BuildShapes(dt);
     FindHazard(g_shapes.ribbon, NowSec(), dt);
     static double lastLog = 0.0;
@@ -1649,7 +1864,8 @@ void AdVizDrawWorld(IDirect3DDevice9* device, const gta2::Camera& camera, int fr
     (void)camera;
     Tick(frame);
     if (!g_active || !device) return;
-    if (!street && !g_cfg.classic) return;
+    // The classic view keeps its picture: the card only (viz_classic); the world shapes are the street views'.
+    if (!street) return;
     g_lastRemix = remix;
     if (remix) {
         if (!g_cfg.screenFallback) DrawRemix();
@@ -1660,6 +1876,7 @@ void AdVizDrawWorld(IDirect3DDevice9* device, const gta2::Camera& camera, int fr
 
 void AdVizDrawHud(IDirect3DDevice9* device, int width, int height) {
     if (!g_active || !device || width <= 0 || height <= 0 || DebugMenuVisible() || CityMapOpen()) return;
+    if (!g_cfg.classic && !StreetPresentation()) return;
     if (!EnsureContext(device, height)) return;
     ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(g_ctx);
