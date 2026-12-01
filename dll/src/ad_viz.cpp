@@ -1155,7 +1155,7 @@ RemixPiece* Piece(int pal, int level) {
     op.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
     // a matte paint of the colour (the band reads as a saturated stripe on the road, lit by the scene) with a low
     // emission on top: brighter emission washed the strips to white (adviz_rr1, rr3)
-    const float alb = pal < kPalPale ? 0.55f : (pal < kPalRoute ? 0.10f : 0.5f);   // the faint lines stay dark paint
+    const float alb = pal < kPalPale ? 0.45f : (pal < kPalRoute ? 0.10f : 0.5f);   // the faint lines stay dark paint
     op.albedoConstant = {c.r * alb, c.g * alb, c.b * alb};
     op.opacityConstant = 1.0f;
     op.roughnessConstant = 0.9f;
@@ -1384,7 +1384,7 @@ void EmitRibbonLayer(const Shapes& S, int base, int bucket) {
         for (size_t i = 0; i + 1 < S.ribbon.size(); ++i) {
             const PathPt& a = S.ribbon[i];
             const PathPt& b = S.ribbon[i + 1];
-            const int lv = FadeLevel(RibbonFade(a, len), base + 3 + stub);
+            const int lv = FadeLevel(RibbonFade(a, len), base + 4 + stub);   // rr5: at +3 it still read near-white
             if (lv < 0) continue;
             const float w = BandHalf(S, a.s, len) + BandHalf(S, b.s, len);
             RxQuad(kPalRisk + bucket, lv, a.x, a.y, a.z, b.x, b.y, b.z, w);
