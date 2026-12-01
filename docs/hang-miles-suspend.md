@@ -86,3 +86,18 @@ nothing on this Windows build, tested with a DLL that overflows a block), `stall
 (safe suspend ON: R retries ... B broken)`, `last mss32 SUSPEND/RESUME`, `process heap ... lock +0x260: ... owner thread N (HELD ...)`,
 the thread lines with `| CS addr at module+off: owner T`. The once-a-minute `mss32 suspend guard (on): ...` line in `gta2dx9.log` has
 the counters.
+
+## FIX-HANG-3b: slow presents under Wine/Proton (1 Dec 2026)
+
+The watchdog's Remix-wait test looked at the instruction pointer only (ntdll's `NtWait*` stubs). Under Wine/Proton the game thread
+waits in a kernelbase/ntdll routine of its own, so a long Present (a cold shader compile: 17-27 s in the first minute; a throttled vGPU) was
+"not a wait on the Remix server" and ended at `hang_kill_ms`. Reproduced on a Tokyo L4 (`out/hf3b`: `hang_bridge_wait=0`, `GTA2DX9_HANG_ARM_FRAMES=30`:
+killed at 6.06 s in `d3d9+0x696FB`) and fixed (`out/hf3c`, same, default: stalls of 27 s and 18 s survived).
+
+- A wait inside any call into the bridge (`d3d9.dll` return addresses on the frame chain, else on the live stack; not a critical-section
+  wait) is a Remix wait with the same allowance as a server wait (60 s in the first 2 minutes, then `hang_late_kill_ms`). Under Wine the
+  server process's CPU time is not asked (its pid and process tree differ there); on Windows it still is.
+- `hang_kill_ms`, `hang_busy_kill_ms`, `hang_late_kill_ms`, `hang_arm_frames`, `hang_bridge_wait` come from the environment
+  (`GTA2DX9_HANG_KILL_MS=30000`) first, then `[devtools]`, then a line of its own anywhere in the ini. `hf3d`: the log says "stall limit 30000 ms".
+  Why the BADAS script's `EXTRA_SED` did not take is not known (the key and section names are right); the environment route avoids the file.
+- Not tested: the RTX 6000 (unreachable), a real long Present stall killed at the late limit under Wine, and the ini-anywhere fallback.

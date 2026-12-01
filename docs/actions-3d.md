@@ -2840,3 +2840,20 @@ clock paused). Runs `fpr_day0`, `fpr_night0`, `fpr_night1` (before), `fpr_day_a3
   out dark (FIX-REMIX-NIGHT, `remix_puff_tones`). The plain renderer draws the same puffs pale (f16_blob), so it is not
   reproduced here and not changed. To confirm on the 5090: watch it appear and vanish within ~2 s with the van held
   still, or `[devtools] remix_puff_tones=0`.
+
+
+## First-person view model checks (FIX-FP-ARMS-4 / 4c, 19-20 Nov)
+
+- **Gun textures under Remix.** The weapon textures' gunmetal / rubber / blued steel are 24..45 of 255, so under Remix (albedo =
+  texture) they came out near black. In the first-person view `ModelSetGunLift` (model_store.cpp) scales the colour of the near-black,
+  near-neutral texels of `weapon_*` (luminance < 55, saturation < 0.42) up to luminance 62 (x1.6 at night, x1.7 more for the rocket
+  tube's interior); hue and texture grain are kept, wood / olive / teal / orange / light textures are unchanged. A baked copy per
+  texture (so Remix sees a plain textured draw). `GTA2DX9_FP_GUN_LIFT=<lum>` (default 62, 0 off), `GTA2DX9_FP_GUN_LIFT_NIGHT=<factor>`
+  (default 1.6). A flat brightness floor was tried first and washed every colour to grey: do not.
+- **Pistol hold.** In the two-hand pistol hold and the dual pistols' hold the grip panels use the rubber texture (no walnut between
+  the fingers): `GTA2DX9_FP_GRIP_WOOD=1` keeps the walnut. The dual pistols use `fp_arm_right_pistol` (the left gun's the mirror):
+  `GTA2DX9_FP_DUAL_HOLD=0` for the old `fp_arm_right`.
+- **Checking every weapon.** `[devtools] give_weapons=1` (package/gta2dx9.ini; `give_weapon_select=<slot>`, `give_weapon_ammo=<n>`)
+  fills the player's gun slots through the game's inventory (ped+0x15C, weapon objects at +0x718, ammunition the int16 at +0,
+  selected slot the int16 at +0x788), so Z cycles all of them. `GTA2DX9_FP_VM_FORCE_FILE=<file with a weapon id>` makes the view model
+  show that weapon while any gun is held. Rig: /gta2/fpw.sh (force file stills), /gta2/fpg.sh (the Z cycle) on the 6000.

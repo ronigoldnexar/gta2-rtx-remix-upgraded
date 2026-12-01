@@ -380,4 +380,26 @@ bool RemixGetGameValue(const char* key, char* out, unsigned outSize) {
 
 bool RemixHasGameValues() { return g_available && g_interface.SetGameValue != nullptr; }
 
+// HANG-3 repro: [devtools] bridge_setconfig_storm=N sends N SetConfigVariable calls (an option already at its pushed value) every
+// frame. The bridge server reads a SetConfigVariable's two strings with a raw DataQueue::pull, which can roll the data ring over
+// without clearing serverResetPosRequired (docs/hang-bridge-ring.md); with a small ring (bridge.conf clientChannelMemSize) the
+// storm makes a rollover land inside one of them within a minute. GTA2DX9_SETCONFIG_STORM=N overrides.
+void RemixStressTick() {
+    static int storm = -1;
+    if (storm < 0) {
+        char b[16] = {};
+        storm = GetEnvironmentVariableA("GTA2DX9_SETCONFIG_STORM", b, sizeof b) ? atoi(b) : 0;
+        if (!storm) {
+            char ini[MAX_PATH];
+            DWORD n = GetModuleFileNameA(nullptr, ini, MAX_PATH);
+            char* slash = n && n < MAX_PATH ? strrchr(ini, '\\') : nullptr;
+            if (slash) { strcpy(slash + 1, "gta2dx9.ini"); storm = static_cast<int>(GetPrivateProfileIntA("devtools", "bridge_setconfig_storm", 0, ini)); }
+        }
+        if (storm < 0) storm = 0;
+        if (storm) Log("remix: bridge_setconfig_storm = %d SetConfigVariable calls a frame (HANG-3 repro)", storm);
+    }
+    if (!storm || !g_available) return;
+    for (int i = 0; i < storm; ++i) RemixSetConfig("rtx.skyMode", "1");
+}
+
 }  // namespace gta2dx9
