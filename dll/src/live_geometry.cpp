@@ -13476,7 +13476,7 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
             const bool figInPicture = !BehindView(gx, cy, gz, 0.6f) && !OutsideViewFrustum(gx, cy, gz, 0.75f);
             // (outside the picture only within 12 blocks: the bakes' cache keeps 256 and lets go of what has not been
             // drawn for 3 s, so bakes made for the far crowd would only push out the near crowd's)
-            if (model && !heroFigure && streetFigures && !sprite.shadowOnly && (figInPicture || figDx * figDx + figDz * figDz < 144.0f)) {
+            if (model && !heroFigure && streetFigures && !sprite.shadowOnly && ModelFirstUseHoldOn() && (figInPicture || figDx * figDx + figDz * figDz < 144.0f)) {
                 // keyed by what his draw makes (avatar, head, accessories, tints, swaps), not by his record's address
                 // (a record changes in place when the game reuses a ped's slot)
                 std::string figKey;
@@ -13493,23 +13493,32 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                 }
                 static std::set<std::string> s_figReady;
                 static std::map<std::string, int> s_figWait;
+                static std::map<std::string, ULONGLONG> s_figFirstHeld;   // QA5090-HITCH5: first frame held in the picture
                 if (s_figReady.size() > 4096) s_figReady.clear();   // (only bounds the set: a cleared entry is checked again)
                 if (!s_figReady.count(figKey)) {
-                    const double budget = ModelFirstUseLeft(g_carFrame);
+                    double budget = ModelFirstUseLeft(g_carFrame);
                     int& waited = s_figWait[figKey];
+                    // QA5090-HITCH5 (vreg re-seed of 849f8a79: the pavement crowd of cityinfo_chase/_street missing in every
+                    // capture 3 s after the warp, a whole new crowd queued behind 6 ms a frame): held in the picture at most
+                    // kModelHoldMaxMs, then the rest is made at once (budget ignored, files read here).
+                    const ULONGLONG nowTick = GetTickCount64();
+                    ULONGLONG firstHeld = 0;
+                    if (figInPicture) { ULONGLONG& fh = s_figFirstHeld[figKey]; if (!fh) fh = nowTick; firstHeld = fh; }
+                    const bool overdue = firstHeld && nowTick - firstHeld > kModelHoldMaxMs;
+                    if (overdue) budget = 1e9;
                     bool ready = false;
                     if (budget > 0.0) {
                         ModelSetBakeTints(IdentityBakeTints());
                         if (ident.zoned) ModelSetZoneTints(ident.zone[0], ident.zone[1], ident.zoneHair ? ident.zone[2] : nullptr);
                         if (ident.tinted) ModelSetPaintTint(ident.tint);
                         ModelSetTextureSwaps(ident.texFrom, ident.texTo, ident.texSwaps);
-                        const bool force = waited >= 20;   // the reader had 20 frames: read here
+                        const bool force = waited >= 20 || overdue;   // the reader had 20 frames (or he is overdue): read here
                         const Model* parts[4] = {model, ident.headSwap, ident.acc[0], ident.acc[1]};
                         LARGE_INTEGER f, t0, t1;
                         QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
                         double ms = 0.0;
                         int pending = 0;
-                        for (int guard = 0; guard < 64; ++guard) {
+                        for (int guard = 0; guard < (overdue ? 512 : 64); ++guard) {
                             pending = 0;
                             bool madeOne = false;
                             for (const Model* m : parts) {
@@ -13536,13 +13545,15 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                         s_figReady.insert(figKey);
                         if (waited) {
                             static int heldLogs = 0;
-                            if (heldLogs++ < 40) Log("figures: %s held %d frame(s) before its first draw", model->name.c_str(), waited);
+                            if (heldLogs++ < 60) Log("figures: %s held %d frame(s), %llu ms in the picture, before its first draw%s", model->name.c_str(), waited,
+                                                     static_cast<unsigned long long>(firstHeld ? nowTick - firstHeld : 0), overdue ? " (held to the cap: the rest made at once)" : "");
                         }
                         s_figWait.erase(figKey);
+                        s_figFirstHeld.erase(figKey);
                     } else {
                         ++waited;
                         figureHeld = figInPicture;
-                        if (s_figWait.size() > 1024) s_figWait.clear();
+                        if (s_figWait.size() > 1024) { s_figWait.clear(); s_figFirstHeld.clear(); }
                     }
                 }
             }

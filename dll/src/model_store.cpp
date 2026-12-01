@@ -2585,6 +2585,10 @@ double ModelFirstUseLeft(uint32_t frame) {
     return g_firstUseLeft;
 }
 void ModelFirstUseSpend(double ms) { g_firstUseLeft -= ms; }
+bool ModelFirstUseHoldOn() {   // QA5090-HITCH5: GTA2DX9_FIRST_USE_HOLD=0: no car or person held (made at its first draw, as before)
+    static const int on = [] { char v[8] = {}; return GetEnvironmentVariableA("GTA2DX9_FIRST_USE_HOLD", v, sizeof v) && v[0] == '0' ? 0 : 1; }();
+    return on != 0;
+}
 
 // QA5090-HITCH4: one item of a figure's first draw made now, under the tints and texture swaps the caller has set
 // (ModelSetBakeTints / ModelSetZoneTints / ModelSetPaintTint / ModelSetTextureSwaps, as its draw will): a texture
@@ -2618,7 +2622,13 @@ int ModelFigurePrepareOne(IDirect3DDevice9* device, const Model& model, bool for
                 g_bakeProbe = true; g_bakeWouldMake = false;
                 IDirect3DTexture9* got = make();
                 g_bakeProbe = false;
-                if (g_bakeWouldMake) { make(); return 1; }
+                if (g_bakeWouldMake) {
+                    make();
+                    g_bakeProbe = true; g_bakeWouldMake = false;   // QA5090-HITCH5: made, or refused (cache full of
+                    make();                                        // bakes in use: the draw falls back, nothing to wait for)
+                    g_bakeProbe = false;
+                    return g_bakeWouldMake ? 0 : 1;
+                }
                 return got ? 2 : 0;
             };
             int r = g_paintRests.count(mesh.texture) ? bake([&] { return FigurePairMerged(device, model, mesh); }) : 0;
