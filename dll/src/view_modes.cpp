@@ -1333,7 +1333,7 @@ HRESULT WINAPI NavGetDeviceData(IDirectInputDevice8A* self, DWORD cbObj, LPDIDEV
         if (i >= 0) {
             g_phys[i] = (e->dwData & 0x80) != 0;
             ++g_diReads;
-            if (ArrowOwned(i)) { g_holdPhys[i] = g_phys[i]; continue; }   // the arrow is ours: the game does not see it
+            if (ArrowOwned(i)) { if (g_adActive) g_holdPhys[i] = g_phys[i]; continue; }   // the arrow is ours: the game does not see it
         }
         // FIX-AIM-1: a fire key's event; while the assist holds the press back the game is not told of it.
         if ((e->dwOfs == DIK_LCONTROL || e->dwOfs == DIK_RCONTROL) && !(flags & DIGDD_PEEK)) {
@@ -1394,7 +1394,7 @@ HRESULT WINAPI NavGetDeviceData(IDirectInputDevice8A* self, DWORD cbObj, LPDIDEV
             e->dwTimeStamp = g_navLastStamp ? g_navLastStamp : GetTickCount();
             e->dwSequence = ++g_navSeq;
             g_injSeen[i] = InjNow(i);
-            g_holdTold[i] = g_injSeen[i];   // kHoldDik starts with the four arrows: the reconcile below knows what the game holds
+            if (g_adActive) g_holdTold[i] = g_injSeen[i];   // AUTO-DRIVE: kHoldDik starts with the four arrows: the reconcile knows what the game holds
             ++w;
         }
     }
@@ -1889,7 +1889,8 @@ bool ViewAimCoverWallsOn() {   // FIX-AIM-2
 // FIX-COCKPIT-CAB-4: the steering keys the game is told are held (view_modes.h).
 int GameSteerKeys() {   // FIX-COCKPIT-CAB-4
     if (InputHeld()) return 0;
-    bool l = ArrowOwned(2) ? InjNow(2) : g_phys[2], r = ArrowOwned(3) ? InjNow(3) : g_phys[3];
+    const bool own = g_navActive || g_adActive;   // AUTO-DRIVE: its wheel turns the rim too
+    bool l = own ? InjNow(2) : g_phys[2], r = own ? InjNow(3) : g_phys[3];
     if (!g_diHooked) {   // no hook (direct arrows, not knocked down yet): the game reads the physical arrows
         l = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
         r = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;

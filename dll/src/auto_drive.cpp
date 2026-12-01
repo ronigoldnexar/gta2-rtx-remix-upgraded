@@ -343,6 +343,7 @@ bool BuildRoute(const Level& L, float px, float py, float pz, float heading, con
                 const std::vector<int> p2 = L.Path(s2, r.next);
                 if (p2.size() < 2 || firstDot(p2) < 0.3f) continue;
                 const Node& n2 = L.Nodes()[s2];
+                if ((n2.x + 0.5f - px) * hx + (n2.y + 0.5f - py) * hy < 0.5f) continue;   // it must lie ahead of him
                 const float c = r.dist[s2] + std::hypot(n2.x + 0.5f - px, n2.y + 0.5f - py);
                 if (c < bestCost) { bestCost = c; best = s2; }
             }
@@ -506,7 +507,7 @@ struct Drive {
     double anchorT = 0;
     double reverseUntil = 0;
     int reverseSteer = 0;
-    bool reverseBlocked = false;
+    double forwardTurnUntil = 0;
     double awaySince = -1;
     float offAtPlan = 0;
     int stuckRun = 0;
@@ -807,24 +808,27 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
     *alphaOut = alpha;
     if (std::hypot(tx - d.x, ty - d.y) < 0.05f) return 0;
     // facing well away from the route (a start the wrong way round, a spin): back round towards it
-    if (std::fabs(alpha) > 1.9f && v < 2.0f && now > d.reverseUntil) {
+    if (std::fabs(alpha) > 1.9f && v < 2.0f && now > d.reverseUntil && now > d.forwardTurnUntil) {
         d.reverseUntil = now + 1.1;
         d.reverseSteer = alpha > 0 ? -1 : 1;   // reversing with the wheel the other way swings the nose to the target
         Log("autodrive: facing %.0f deg off the route at %.1f,%.1f: backing round", alpha * 180 / kPi, d.x, d.y);
     }
     if (now < d.reverseUntil) {
-        // nothing close behind (cars, people): else wait for it to clear (the stuck timer keeps counting)
+        // only with nothing close behind (cars, people)
         const float hx = std::sin(d.heading), hy = -std::cos(d.heading);
         for (const Other& o : g_others) {
             if (std::fabs(o.z - d.z) > 0.9f) continue;
             const float rx = o.x - d.x, ry = o.y - d.y, along = rx * hx + ry * hy, lat = std::fabs(-rx * hy + ry * hx);
             if (along < -0.3f && along > -2.2f && lat < 0.9f) {
-                if (!d.reverseBlocked) Log("autodrive: something behind at %.1f,%.1f: not backing up", o.x, o.y);
-                d.reverseBlocked = true;
-                return d.vf < -0.3f ? kUp : kSpace;
+                // turn forward instead (full lock towards the route) for 1.5 s before backing round is tried again
+                Log("autodrive: something behind at %.1f,%.1f: turning forward instead of backing up", o.x, o.y);
+                d.reverseUntil = now;
+                d.forwardTurnUntil = now + 1.5;
+                break;
             }
         }
-        d.reverseBlocked = false;
+    }
+    if (now < d.reverseUntil) {
         keys |= kDown;
         keys |= d.reverseSteer < 0 ? kLeft : kRight;
         return keys;
