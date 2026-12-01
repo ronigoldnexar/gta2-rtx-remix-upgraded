@@ -58,11 +58,20 @@ and does nothing.
   junction, crossing (more than 55 % square to the car's way in) and reaching it within 2.6 s or already
   in it, holds the car at the junction's edge; never more than 6 s (then it creeps on, the gap rule keeps it
   off the car itself).
-- **BADAS** (`BadasLatest`, `badas_link.h`; until that module is merged `auto_drive_badas.h` declares the
-  same struct and a stand-in that never has an output): an output with `alert` set or `risk_smoothed >=
-  badas_brake_risk` (0.75) gives a full brake that overrides the planner (Down while rolling, then Space)
-  until a fresh output clears it; every intervention is logged (`autodrive: BADAS brake ON #n ... seq risk
-  alert`). With no fresh output for 0.5 s the state says BADAS offline and the rules drive alone.
+- **BADAS policy** (`BadasLatest`, `badas_link.h`; revised 1 Dec after the in-game evaluation below: the
+  shipped 5 % point catches ~24 % of collisions and alerts ~1.1 times a minute in normal driving). The rules
+  (gap keeping, people, lights, giving way) stay primary; BADAS is a second opinion:
+  - **full brake** (Down while rolling, then Space; mode `badas-brake`) only when the model's alert *and*
+    the core's own obstacle check agree - a car or a person on the route ahead, within the lane, closer than
+    the stopping distance (`v^2 / 2 decel + 1 block`) - and the car is faster than `badas_brake_min_mps`
+    (2 m/s). Once begun it holds while both still hold, to a standstill;
+  - **caution**: the model alone (its alert with nothing in the path, or `risk_smoothed >= badas_caution_risk`
+    0.5) eases off: the speed is capped at `badas_caution_cap_pct` (50 %) of the cruise (hold `badas caution`),
+    no hard stop, until a fresh output clears it;
+  - every change of decision is logged with its reason (`autodrive: BADAS decision caution -> full brake at
+    x,y: alert (risk 0.81) and a car 5.2 m ahead in the path, inside the stopping distance, at 9.4 m/s (seq n)`).
+  With no fresh output for 0.5 s the state says BADAS offline and the rules drive alone.
+  `[devtools] auto_drive_badas_sim=<s>` stands in an alert for tests (the policy still asks the rules).
 - **People in the lane**: a person within 0.62 blocks of the line ahead (or walking into it within 0.8 s)
   stops the car 0.5 blocks short. One who stays there is crept past at walking pace after 8 s; if the car
   is hurt while it holds for a person (a gang shooting at it), people are ignored for 4 s and it drives on.
@@ -73,6 +82,15 @@ and does nothing.
   2.2 blocks behind: a start facing away then turns forward at full lock instead, and a car boxed in front
   and behind nudges forward at walking pace for 2.5 s through the car ahead (the game's physics push it;
   people still stop him), the way a player gets out of a GTA2 jam.
+- **Blocked lanes**: held 25 s by a car in his lane that never moves, or stuck twice at the same spot, the
+  route's own lane cells there are marked blocked for 3 minutes and the search passes round them (the
+  backward Dijkstra skips them: `citymap::Level::CostTo(..., avoid)`): a lane change onto a parallel lane
+  running the same way where there is one, else another way round. With no way round, the route goes through
+  after all. `[devtools] auto_drive_block_ahead=<blocks>` marks the lane that far ahead, for tests.
+- **U-turns**: a destination behind him is first tried round the block (a start a few blocks ahead that leads
+  there for under 60 blocks more); else a three-point turn: back up with the wheel the other way until the
+  nose is within 65 degrees of the route (0.4-1.8 s, only with nothing within 2.2 blocks behind), then
+  forward at full lock.
 - **Off**: J, any arrow, leaving the car, another car, a WASTED/BUSTED beat, or arriving (within 1.2
   blocks of the route's end, under 0.6 blocks/s: `arrived`, shown 5 s).
 - **Keys**: while on, the game's Up/Down/Left/Right and Space are the auto-driver's through the
@@ -148,11 +166,31 @@ Red lights cost the most time: the game's one light phase gives each axis 100 of
 Frames: `out/ad_*/ad_sheet.jpg` (contact sheets, a shot every 4 s, made by `gamerun/ad_sheet.py`) and
 `game.mp4` on Tokyo; per-leg numbers from `gamerun/ad_stats.py <runs>`.
 
+### The BADAS policy, blocked lanes and U-turns (1 Dec, later; runs `ad_p_*`)
+
+Six runs with the policy above, the link in its mock mode (`GTA2DX9_BADAS_MOCK=1`: outputs made up from the
+game, risk from the time to reach the car ahead, so alerts come mostly with a car close ahead; the real model's
+false alerts in free road are what the caution rule is for), a simulated alert with nothing ahead
+(`auto_drive_badas_sim`), a lane marked blocked mid-leg (`auto_drive_block_ahead=4`) and the player override:
+**27 of 27 legs arrived** (`ad_p_wil1/2`, `ad_p_ste1/2`, `ad_p_bil1/2`; 2 330 blocks, 9.3 km).
+
+- Every decision is in the log with its reason. Examples (`ad_p_bil2`): `none -> caution: alert (risk 1.00)
+  with nothing in the path within the stopping distance: ease off, cap 28 km/h`; `caution -> full brake: alert
+  (risk 0.84) and a car 10.2 m ahead in the path, inside the stopping distance, at 12.9 m/s`; `none -> caution:
+  alert and a car in the path, but only 1.8 m/s: the rules handle it`. The simulated alert on an empty road
+  gave the caution cap only, no stop.
+- With the hysteresis (a full brake holds 0.5 s while the obstacle is there, the cap 1.5 s past the model's
+  last word) the second round logged 101 full-brake and 39 caution decisions in 710 s of driving: the mock
+  alerts on most cars it closes on, so this rate says nothing about the real model's; each full brake ends as
+  soon as the stopping distance is enough again and the rules' own gap keeping takes over.
+- Blocked lanes: the devtools mark gave a new route round it at once in every run (`route (round a blocked
+  lane)`); in real traffic `ad_p_ste2` met a car that never moved, marked that stretch after 25 s and drove
+  round it (arrived).
+- U-turns: 3 three-point turns lined up after 0.7-1.1 s of backing; 2 starts went round the block.
+
 ### Open issues
 
-- **U-turns**: a destination behind him starts with backing round (1.1 s, the wheel the other way, only with
-  nothing within 2.2 blocks behind) or a forward turn at full lock, which can run over a kerb or a verge.
-  A start a few blocks ahead that goes round the block is preferred when it costs under 30 blocks more.
+- **U-turns** on a narrow road can still put a wheel on the kerb in the forward leg of the three-point turn.
 - **Mission target** as the destination is implemented (the HUD's place arrow) but was not driven in these
   tests (no mission was running); a moving target is re-read every 2 s.
 - **Traffic lights** use the game's one global phase and the light zones; the stop line is the zone's
@@ -160,8 +198,8 @@ Frames: `out/ad_*/ad_sheet.jpg` (contact sheets, a shot every 4 s, made by `game
   zebra. Pedestrian phase (7) and all-red (8) are treated as red for both axes.
 - **Give way** looks only at moving cars square to his way in; it does not reason about who is on the
   right, and after 6 s of waiting it creeps on (the gap rule still stops it short of a car in its lane).
-- **A lane blocked for good** (a wreck, a car that never moves) is not routed round: the search has no
-  way to close a cell yet, so after 25 s it backs up and takes the same route again (`ad_ste7` leg 5).
+- **A lane blocked for good** is only recognised after 25 s of waiting behind it (or two stuck events); a
+  wreck is not told from a car waiting in a long jam, so a jam that lasts 25 s also gets routed round.
 - **Speed**: one cruise speed (55 km/h) everywhere; no speed limits per street (GTA2's map has none).
 - No look behind or to the side while changing lanes (the lane line can step across one cell before a
   turn); the gap rule only sees what is on the route ahead.
