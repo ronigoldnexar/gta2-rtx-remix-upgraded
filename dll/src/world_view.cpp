@@ -3637,7 +3637,46 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
         const float guard = !renderer_.IsRemixDevice() && guardPlain > 0.0f ? guardPlain : guardFrac * (std::min)(distNow, 1000.0f);
         bool meant = frameCount_ - g_cutMeantFrame <= 1;
         if (locatedValid_ && havePlayerG && std::hypot(locatedX_ - prevPX, locatedZ_ - prevPZ) > 3.0f) meant = true;
-        if (guard > 0.0f && haveG && prevFrameG + 1 == frameCount_ && !meant) {
+        // QA5090-TDR-3 (8 h soak r110 br8h_06: device lost 0.5 s after the Remix camera cut of a warp; NRC no longer re-made):
+        // on a camera cut the runtime (SceneManager::prepareSceneData) replaces its OpacityMicromapManager, freeing the old
+        // micromaps, without the BLAS invalidation its own 'OMM disabled' path does; BLASes kept across the cut still point at
+        // the freed micromaps and the next traces fault (nvlddmkm 13 MMU Fault, the same warp PC every time). [camera]
+        // remix_omm=2: the cut waits remix_cut_hold_frames frames on the last pose with the micromaps switched off (the
+        // runtime's clean path) and they come back remix_omm_back_frames frames after it. remix_omm=0 has them off for
+        // good, 1 is the runtime's own (remix_api.cpp).
+        static bool pendingCut = false, ommOff = false;
+        static int holdLeft = 0, ommBackAt = -1;
+        static float prevYawG = 0.0f, prevPitchG = 0.0f, prevRollG = 0.0f, prevFovG = 0.0f;
+        static long safeCuts = 0;
+        const bool cutSafe = guardFrac > 0.0f && renderer_.IsRemixDevice() && RemixOmmMode() == 2 && RemixApiAvailable();
+        const bool consecutive = haveG && prevFrameG + 1 == frameCount_;
+        const auto holdPose = [&]() {
+            camera_.SetPosition(prevG);
+            camera_.SetOrientation(prevYawG, prevPitchG);
+            camera_.SetRoll(prevRollG);
+            camera_.SetFovY(prevFovG);
+            shown.position = prevG;
+            shown.yaw = prevYawG;
+            shown.pitch = prevPitchG;
+            shown.roll = prevRollG;
+            shown.fov = prevFovG;
+        };
+        bool cutHere = false;
+        if (pendingCut) {
+            if (consecutive && holdLeft > 0) {
+                --holdLeft;
+                holdPose();
+            } else {
+                pendingCut = false;
+                cutHere = true;
+                ++safeCuts;
+                Log("view: Remix cut with the opacity micromaps off (%ld so far)", safeCuts);
+            }
+        } else if (guard > 0.0f && consecutive && meant && cutSafe) {
+            const gta2::Vec3 d = camera_.Position() - prevG;
+            if (d.x * d.x + d.y * d.y + d.z * d.z > guard * guard) cutHere = true;   // a meant jump: held below
+        }
+        if (guard > 0.0f && consecutive && !meant && !pendingCut && !cutHere) {
             gta2::Vec3 p = camera_.Position();
             const gta2::Vec3 d = p - prevG;
             const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
@@ -3646,6 +3685,7 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
                 if (len > (std::max)(40.0f, guard * 4.0f) || lagFor > 3.0f) {
                     ++letGo;
                     lagFor = 0.0f;
+                    cutHere = true;
                     Log("view: Remix cut guard: the lens is %.1f tiles from its pose (%s, t=%.2f): one cut (%ld so far)", len,
                         ViewModeName(mode), transitionT_, letGo);
                 } else {
@@ -3672,8 +3712,27 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
         } else {
             lagFor = 0.0f;
         }
+        // QA5090-TDR-3: a cut about to happen (a meant jump or the guard's one cut) is first held on the last pose while the
+        // micromaps go off; the frame the hold ends is the cut (pendingCut above).
+        if (cutHere && cutSafe && !ommOff && !pendingCut && consecutive) {
+            if (RemixSetOmm(false)) {
+                ommOff = true;
+                pendingCut = true;
+                holdLeft = RemixCutHoldFrames() - 1;
+                holdPose();
+                cutHere = false;
+            }
+        }
+        if (cutHere && ommOff) ommBackAt = frameCount_ + RemixOmmBackFrames();
+        if (ommOff && !pendingCut && ommBackAt >= 0 && frameCount_ >= ommBackAt) {
+            if (RemixSetOmm(true)) { ommOff = false; ommBackAt = -1; }
+        }
         haveG = true;
         prevG = camera_.Position();
+        prevYawG = camera_.Yaw();
+        prevPitchG = camera_.Pitch();
+        prevRollG = camera_.Roll();
+        prevFovG = camera_.FovY();
         prevFrameG = frameCount_;
         havePlayerG = locatedValid_;
         prevPX = locatedX_;

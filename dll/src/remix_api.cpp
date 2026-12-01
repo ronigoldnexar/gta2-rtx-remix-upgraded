@@ -270,6 +270,9 @@ int g_nrcResetOnCut = 0;
 // QA5090-TDR-2: rtx.uniqueObjectDistance pushed once when the runtime comes up ([camera] remix_cut_distance, tiles,
 // GTA2DX9_REMIX_CUT_DISTANCE; 0 = rtx.conf's own). It is both the instance-match radius and the camera-cut distance.
 int g_cutDistance = 4;
+// QA5090-TDR-3: opacity micromaps. 0 off for good (pushed at start), 1 the runtime's own, 2 on but switched off around our
+// camera cuts (world_view.cpp). [camera] remix_omm, GTA2DX9_REMIX_OMM; remix_cut_hold_frames, remix_omm_back_frames.
+int g_ommMode = 0, g_cutHoldFrames = 4, g_ommBackFrames = 30;
 bool g_cutDistancePushed = false;
 std::vector<std::pair<std::string, std::string>> g_extraConfig;
 
@@ -303,6 +306,13 @@ void ApplyLightSampling() {
         Log("remix: rtx.uniqueObjectDistance = %s %s (QA5090-TDR-2: the camera-cut distance; remix_cut_distance=0: rtx.conf's)", text,
             g_cutDistancePushed ? "set" : "refused");
     }
+    if (g_ommMode == 0) {
+        const bool ok = RemixSetConfig("rtx.opacityMicromap.enable", "False");
+        Log("remix: rtx.opacityMicromap.enable = False %s (QA5090-TDR-3: a camera cut frees the micromaps under kept BLASes; "
+            "remix_omm=1: the runtime's own, 2: off around our cuts only)", ok ? "set" : "refused");
+    } else {
+        Log("remix: opacity micromaps %s (QA5090-TDR-3 remix_omm=%d)", g_ommMode == 2 ? "on, switched off around our camera cuts" : "the runtime's own", g_ommMode);
+    }
     if (!g_nrcResetOnCut) {
         const bool ok = RemixSetConfig("rtx.neuralRadianceCache.resetSceneBoundsOnCameraCut", "False");
         Log("remix: rtx.neuralRadianceCache.resetSceneBoundsOnCameraCut = False %s (QA5090-TDR-2; remix_nrc_reset_on_cut=1: the runtime's own)",
@@ -325,6 +335,13 @@ void RemixLoadConfigSection(const char* iniPath) {
         g_cutDistance = GetEnvironmentVariableA("GTA2DX9_REMIX_CUT_DISTANCE", b, sizeof b) ? atoi(b)
                                                                                         : static_cast<int>(GetPrivateProfileIntA("camera", "remix_cut_distance", 4, iniPath));
         if (g_cutDistance < 0) g_cutDistance = 0;
+        g_ommMode = GetEnvironmentVariableA("GTA2DX9_REMIX_OMM", b, sizeof b) ? atoi(b)
+                                                                          : static_cast<int>(GetPrivateProfileIntA("camera", "remix_omm", 0, iniPath));
+        if (g_ommMode < 0 || g_ommMode > 2) g_ommMode = 0;
+        g_cutHoldFrames = static_cast<int>(GetPrivateProfileIntA("camera", "remix_cut_hold_frames", 4, iniPath));
+        g_cutHoldFrames = g_cutHoldFrames < 1 ? 1 : (g_cutHoldFrames > 30 ? 30 : g_cutHoldFrames);
+        g_ommBackFrames = static_cast<int>(GetPrivateProfileIntA("camera", "remix_omm_back_frames", 30, iniPath));
+        g_ommBackFrames = g_ommBackFrames < 2 ? 2 : (g_ommBackFrames > 600 ? 600 : g_ommBackFrames);
     }
     static char buffer[16384];
     const DWORD n = GetPrivateProfileSectionA("remix_config", buffer, sizeof(buffer), iniPath);
@@ -354,6 +371,16 @@ void RemixSetLightSampling(int initialSamples, int spatialSamples, int disocclus
     g_diSpatial = spatialSamples;
     g_diDisocclusion = disocclusionSamples;
     if (g_available) ApplyLightSampling();
+}
+
+int RemixOmmMode() { return g_ommMode; }
+int RemixCutHoldFrames() { return g_cutHoldFrames; }
+int RemixOmmBackFrames() { return g_ommBackFrames; }
+bool RemixSetOmm(bool on) {
+    const bool ok = RemixSetConfig("rtx.opacityMicromap.enable", on ? "True" : "False");
+    static long n = 0;
+    if (++n <= 200 || (n % 200) == 0) Log("remix: opacity micromaps %s for a camera cut, %s (%ld pushes)", on ? "back on" : "off", ok ? "set" : "refused", n);
+    return ok;
 }
 
 float RemixCutDistancePushed() { return g_cutDistancePushed ? static_cast<float>(g_cutDistance) : 0.0f; }
