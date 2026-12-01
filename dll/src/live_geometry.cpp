@@ -10352,7 +10352,12 @@ void DrawViewModel(IDirect3DDevice9* device, const gta2::Camera& camera) {
         const float g = static_cast<float>(atof(v));
         return g > 0.0f ? g : 0.0f;
     }();
-    ModelSetGunLift(RemixApiAvailable() ? gunLift : 0.0f);
+    // FIX-FP-ARMS-4c (QA r80, night under Remix: the machine gun a near-black silhouette): the night's light on the view
+    // model is a fraction of the day's, so the same albedo reads darker; the target is raised x1.6 at night (the baked copy
+    // is keyed by target). GTA2DX9_FP_GUN_LIFT_NIGHT=<factor> (default 1.6), 1: as by day.
+    static const float nightK = [] { char v[16] = {}; if (!GetEnvironmentVariableA("GTA2DX9_FP_GUN_LIFT_NIGHT", v, sizeof v)) return 1.6f; const float k = static_cast<float>(atof(v)); return k >= 1.0f ? k : 1.0f; }();
+    const bool vmNight = gta2::SkyConfig().sunElevationDeg < 6.0f;
+    ModelSetGunLift(RemixApiAvailable() ? gunLift * (vmNight ? nightK : 1.0f) : 0.0f);
     // FIX-FP-ARMS-4: in the two-hand pistol hold (and the dual pistols' hold) the walnut grip panels show between the fingers
     // like a wooden post: drawn in the rubber texture. GTA2DX9_FP_GRIP_WOOD=1: the walnut as before.
     static const bool gripWood = GetEnvironmentVariableA("GTA2DX9_FP_GRIP_WOOD", nullptr, 0) > 0;
