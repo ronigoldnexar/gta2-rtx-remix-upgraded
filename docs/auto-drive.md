@@ -285,6 +285,37 @@ targets.
 - It skips the view model, the skid, lamp and texture warm-up tail, the cars' interior-through-glass
   pass, and the car lamps by day.
 
+**Nothing of the dashcam reaches the screen.** The pass draws into its own 256x256 render target and
+depth surface. `BadasBeginCapture` captures every device state (`D3DSBT_ALL`) and the bound render and
+depth targets. `BadasEndCapture` sets back the saved render target and depth surface first, then
+applies the state block, which restores the viewport, the transforms and the projection, before any
+other draw.
+
+The surface is never a texture, is never bound at Present, and is only ever the source of
+`StretchRect` into the link's own 128x128 slots. The secondary sprite pass skips the first-person view
+model.
+
+On 1 Dec a first-person AD-VIZ run (`out/adlive_n7`) showed frames that were the whole screen
+flipped upside-down, HUD included. Checked with `tools/badas_drive/flipdetect.py`, which flags any
+frame that differs from both its neighbours far more than they differ from each other:
+- `adlive_n7` has 59 such frames. The first is in GTA2's **front-end menu** at 6 s, where the link
+  draws nothing and is not even in a level. `adlive_n1` has 3.
+- Every other run on that host has none: the AD-VIZ runs `adlive_a3`, `d2` and `n3`, the `adrv_*`
+  runs, the ad-core runs, and all the BADAS runs.
+- That includes these live checks with the current build, in first and third person: `badas_L1`-`L5`,
+  `badas_ad5` and `badas_c2`. `badas_L3` also recorded the screen a second time with x11grab, as the
+  AD-VIZ harness does.
+
+So the flipped frames are not the dashcam capture: they come from that run's screen recording or
+presentation path, outside the BADAS code. Run `flipdetect.py out/<run>/game.mp4` on any recording to
+check for them.
+
+**More than one game per server.** Every connection gets its own stream (session, smoother, restart
+logic and recording) on the one model. Ticks are serialised, so two games on Tokyo answer in about
+107 ms each, and 80-90 ms with the round trip in the game. `--single` refuses a second game
+instead. The refused game's log says why once a minute and retries every 5 s; the server log says
+which port to give it.
+
 **Under RTX Remix.** The sprite pass submits Remix API instances (`DrawInstance`). A second pass would
 put every car into the path-traced scene twice, and a second camera in the frame is exactly what
 QA5090-TDR-2 guards against. So on the Remix device the offscreen pass never runs.

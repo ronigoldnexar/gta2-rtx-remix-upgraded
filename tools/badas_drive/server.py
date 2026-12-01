@@ -203,8 +203,11 @@ class BadasRunner:
             self.offset, self.op = shipped, "shipped"
         self.threshold = float(self.cfg.risk.get("threshold", 0.75))
         self.smoothing = getattr(self.cfg, "risk_smoothing", None)
-        self.smoother = RiskSmoother(self.smoothing, rate_hz=float(self.cfg.fps) / 2 * phases)
+        self.phases = phases
         self.speed_source = speed_source
+        self._RiskSmoother, self._StreamingSession = RiskSmoother, StreamingSession
+        self.lock = threading.Lock()   # one model, any number of streams: one tick at a time
+        self.smoother = RiskSmoother(self.smoothing, rate_hz=float(self.cfg.fps) / 2 * phases)
         self.session = StreamingSession(m, self.cfg, device=device, is_bgr=False, speed_source=speed_source, phases=phases)
         self.n = 0
         self.dt = float(self.cfg.dt)
@@ -216,7 +219,21 @@ class BadasRunner:
         self.smoother.reset()
         self.n = 0
 
+    def new_stream(self) -> "BadasRunner":
+        """A stream of its own (session, smoother, tick count) on the same model: one per connected renderer."""
+        other = object.__new__(BadasRunner)
+        other.__dict__.update(self.__dict__)
+        other.smoother = self._RiskSmoother(self.smoothing, rate_hz=float(self.cfg.fps) / 2 * self.phases)
+        other.session = self._StreamingSession(self.model, self.cfg, device=self.device, is_bgr=False,
+                                               speed_source=self.speed_source, phases=self.phases)
+        other.n = 0
+        return other
+
     def push(self, rgb, t: float, speed_mps=None):
+        with self.lock:
+            return self._push(rgb, t, speed_mps)
+
+    def _push(self, rgb, t: float, speed_mps=None):
         np, torch = self.np, self.torch
         frame = np.frombuffer(rgb, np.uint8).reshape(128, 128, 3) if isinstance(rgb, (bytes, bytearray, memoryview)) else rgb
         st = self.session.push_frame(frame, t, speed_mps=speed_mps if self.speed_source == "sensor" else None)
@@ -263,17 +280,88 @@ class Stats:
         return out
 
 
+def handle(conn, peer, args, runner, stats, all_ms):
+    """One renderer: its own stream on the shared model, its own recording."""
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    conn.settimeout(None)
+    print(f"renderer connected from {peer}", flush=True)
+    stream = runner.new_stream() if runner is not None else None
+    rec = log = None
+    if args.record:
+        os.makedirs(args.record, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{peer[1]}"
+        rec = open(os.path.join(args.record, f"{stamp}.bdrec"), "wb")
+        if stream is not None:
+            log = open(os.path.join(args.record, f"{stamp}.outputs.jsonl"), "w")
+    guard = StreamGuard()
+    try:
+        while True:
+            hd, raw = read_frame(conn)
+            t0 = time.perf_counter()
+            if rec is not None:
+                rec.write(raw)
+            with stats.lock:
+                stats.frames += 1
+            if stream is None:
+                continue
+            why = guard.cut(hd)
+            if why:
+                stream.reset()
+                with stats.lock:
+                    stats.cuts += 1
+                if args.verbose:
+                    print(f"{peer}: stream restart at frame {hd['seq']} (t {hd['t']:.2f}): {why}", flush=True)
+            if hd["w"] != 128 or hd["h"] != 128:
+                import numpy as np
+                import cv2
+                img = np.frombuffer(raw[hd["header_bytes"]:], np.uint8).reshape(hd["h"], hd["w"], 3)
+                pix = cv2.resize(img, (128, 128), interpolation=cv2.INTER_AREA)
+            else:
+                pix = raw[hd["header_bytes"]:]
+            out = stream.push(pix, hd["t"], hd["speed"] * hd["mpb"])
+            if out is None:
+                continue
+            out.update(seq=hd["seq"], mpb=hd["mpb"])
+            out["server_ms"] = (time.perf_counter() - t0) * 1000.0
+            conn.sendall(pack_output(out))
+            ms = (time.perf_counter() - t0) * 1000.0
+            with stats.lock:
+                stats.outputs += 1
+                stats.ms.append(ms)
+                all_ms.append(ms)
+            if log is not None:
+                log.write(json.dumps(dict(seq=hd["seq"], t=hd["t"], logit=out["risk_logit"], q=out["risk_q"],
+                                          sm=out["risk_smoothed"], alert=out["alert"], speed=out["speed_mps"],
+                                          best=out["best_mode"], ms=round(ms, 2))) + "\n")
+    except (ConnectionError, OSError, ValueError) as e:
+        print(f"renderer {peer} disconnected ({e})", flush=True)
+    finally:
+        conn.close()
+        if rec is not None:
+            rec.close()
+        if log is not None:
+            log.close()
+        with stats.lock:
+            stats.clients -= 1
+            s = sorted(all_ms)
+        if s:
+            print(f"server time per answer so far ({len(s)}): median {s[len(s) // 2]:.1f} ms, p95 {s[int(len(s) * .95)]:.1f} ms, "
+                  f"max {s[-1]:.1f} ms", flush=True)
+
+
 def serve(args):
     runner = None
     if not args.no_model:
         runner = BadasRunner(args.model, args.device, args.fpr, args.offset, args.speed_source, args.phases, args.precision)
     stats = Stats()
+    stats.clients = 0
     all_ms = []
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((args.host, args.port))
-    srv.listen(1)
-    print(f"listening on {args.host}:{args.port}{' (recording only, no model)' if runner is None else ''}", flush=True)
+    srv.listen(4)
+    print(f"listening on {args.host}:{args.port}{' (recording only, no model)' if runner is None else ''}; "
+          f"{'one renderer at a time (--single)' if args.single else 'every renderer gets a stream of its own'}", flush=True)
 
     def reporter():
         while True:
@@ -283,82 +371,28 @@ def serve(args):
                 ms.sort()
                 med = ms[len(ms) // 2] if ms else 0
                 p95 = ms[int(len(ms) * 0.95)] if ms else 0
-                print(f"{time.strftime('%H:%M:%S')} 10 s: {f} frames, {o} answers, {c} restarts | server time per answer "
-                      f"median {med:.1f} ms p95 {p95:.1f} ms", flush=True)
+                print(f"{time.strftime('%H:%M:%S')} 10 s: {stats.clients} renderer(s), {f} frames, {o} answers, {c} restarts | "
+                      f"server time per answer median {med:.1f} ms p95 {p95:.1f} ms", flush=True)
     threading.Thread(target=reporter, daemon=True).start()
 
     deadline = time.time() + args.max_seconds if args.max_seconds else None
+    srv.settimeout(1.0)
     while deadline is None or time.time() < deadline:
-        srv.settimeout(1.0)
         try:
             conn, peer = srv.accept()
         except socket.timeout:
             continue
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        conn.settimeout(None)
-        print(f"renderer connected from {peer}", flush=True)
-        rec = None
-        log = None
-        if args.record:
-            os.makedirs(args.record, exist_ok=True)
-            stamp = time.strftime("%Y%m%d_%H%M%S")
-            rec = open(os.path.join(args.record, f"{stamp}.bdrec"), "wb")
-            if runner is not None:
-                log = open(os.path.join(args.record, f"{stamp}.outputs.jsonl"), "w")
-        guard = StreamGuard()
-        if runner is not None:
-            runner.reset()
-        try:
-            while True:
-                hd, raw = read_frame(conn)
-                t0 = time.perf_counter()
-                if rec is not None:
-                    rec.write(raw)
-                with stats.lock:
-                    stats.frames += 1
-                if runner is None:
-                    continue
-                why = guard.cut(hd)
-                if why:
-                    runner.reset()
-                    with stats.lock:
-                        stats.cuts += 1
-                    if args.verbose:
-                        print(f"stream restart at frame {hd['seq']} (t {hd['t']:.2f}): {why}", flush=True)
-                if hd["w"] != 128 or hd["h"] != 128:
-                    import numpy as np
-                    import cv2
-                    img = np.frombuffer(raw[hd["header_bytes"]:], np.uint8).reshape(hd["h"], hd["w"], 3)
-                    pix = cv2.resize(img, (128, 128), interpolation=cv2.INTER_AREA)
-                else:
-                    pix = raw[hd["header_bytes"]:]
-                out = runner.push(pix, hd["t"], hd["speed"] * hd["mpb"])
-                if out is None:
-                    continue
-                out.update(seq=hd["seq"], mpb=hd["mpb"])
-                out["server_ms"] = (time.perf_counter() - t0) * 1000.0
-                conn.sendall(pack_output(out))
-                ms = (time.perf_counter() - t0) * 1000.0
-                with stats.lock:
-                    stats.outputs += 1
-                    stats.ms.append(ms)
-                all_ms.append(ms)
-                if log is not None:
-                    log.write(json.dumps(dict(seq=hd["seq"], t=hd["t"], logit=out["risk_logit"], q=out["risk_q"],
-                                              sm=out["risk_smoothed"], alert=out["alert"], speed=out["speed_mps"],
-                                              best=out["best_mode"], ms=round(ms, 2))) + "\n")
-        except (ConnectionError, OSError) as e:
-            print(f"renderer disconnected ({e})", flush=True)
-        finally:
+        with stats.lock:
+            busy = stats.clients
+            if not (args.single and busy):
+                stats.clients += 1
+        if args.single and busy:
+            # a second game on this port: refused, said so on both sides (the renderer logs the closed link and retries)
+            print(f"refused a second renderer from {peer}: --single and one is connected (start another server with --port, "
+                  f"and set [auto_drive] badas_port / GTA2DX9_BADAS_PORT for that game)", flush=True)
             conn.close()
-            if rec is not None:
-                rec.close()
-            if log is not None:
-                log.close()
-            if all_ms:
-                s = sorted(all_ms)
-                print(f"server time per answer over {len(s)}: median {s[len(s) // 2]:.1f} ms, p95 {s[int(len(s) * .95)]:.1f} ms, "
-                      f"max {s[-1]:.1f} ms", flush=True)
+            continue
+        threading.Thread(target=handle, args=(conn, peer, args, runner, stats, all_ms), daemon=True).start()
 
 
 def main():
@@ -378,6 +412,8 @@ def main():
     ap.add_argument("--record", default="", help="directory: write every frame received (<time>.bdrec) and the answers")
     ap.add_argument("--no-model", action="store_true", help="record only (standard library only, no answers)")
     ap.add_argument("--max-seconds", type=float, default=0, help="stop after this many seconds (0: run until killed)")
+    ap.add_argument("--single", action="store_true",
+                    help="one renderer at a time: refuse a second connection (default: every renderer gets its own stream)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     if args.no_model and not args.record:

@@ -38,6 +38,9 @@ Allow Python through the firewall only if Windows asks; the service listens on 1
    runs it without Auto Drive (to watch or record). The log shows `badas: connected` and every 10 s
    `badas: latest: ... risk ...` and the capture / round-trip times.
 3. The renderer and the service can start in any order; the renderer retries once a second.
+4. Several games can use one service: each connection is a stream of its own on the one model (ticks are serialised:
+   two games on an L4 host take about 107 ms an answer). `--single` refuses a second game instead (its log says so;
+   give it its own `--port` and `[auto_drive] badas_port`).
 
 Options: `--device cuda:1|cpu`, `--fpr 0.05|0.10|0.20` (operating point, default the shipped 5 %),
 `--offset B` (your own logit offset), `--speed-source sensor|head` (trajectory speed from the game,
@@ -48,6 +51,8 @@ default, or the model's own estimate), `--phases 1` (4 Hz, half the compute: a C
 
 - `replay_client.py`: plays a recording or noise frames to the service over the same protocol and
   measures the round trip (testing without the game).
+- `flipdetect.py`: finds frames of a screen recording that do not belong between their neighbours (a flipped or
+  foreign frame), e.g. `python flipdetect.py out/<run>/game.mp4 flips/`.
 - `eval_clips.py`: replays recordings through the service's own path and scores risk (impacts from the
   car's damage counter) and trajectory (against the car's actual path). `docs/auto-drive.md` has the
   numbers.

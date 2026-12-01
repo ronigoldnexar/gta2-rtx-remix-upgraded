@@ -477,8 +477,8 @@ void ClientThread() {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { Log("badas: WSAStartup failed: no link"); return; }
     SOCKET s = INVALID_SOCKET;
-    ULONGLONG nextTry = 0;
-    int failLogs = 0;
+    ULONGLONG nextTry = 0, connectedAt = 0;
+    int failLogs = 0, refusedLogs = 0, answersThisLink = 0;
     std::vector<uint8_t> rx, msg;
     rx.reserve(sizeof(WireOutput) * 4);
     for (;;) {
@@ -502,12 +502,14 @@ void ClientThread() {
             }
             rx.clear();
             failLogs = 0;
+            connectedAt = GetTickCount64();
+            answersThisLink = 0;
             {
                 std::lock_guard<std::mutex> lock(g_lock);
                 ++g_stats.connects;
                 g_pendingCut = true;
             }
-            Log("badas: connected to %s:%d", g_set.host, g_set.port);
+            if (refusedLogs == 0) Log("badas: connected to %s:%d", g_set.host, g_set.port);
         }
         bool have = false;
         {
@@ -536,8 +538,17 @@ void ClientThread() {
             char buf[16384];
             const int k = recv(s, buf, sizeof buf, 0);
             if (k <= 0) {
-                Log("badas: server closed the link: reconnecting");
-                closesocket(s); s = INVALID_SOCKET; nextTry = GetTickCount64() + 500;
+                closesocket(s); s = INVALID_SOCKET;
+                if (answersThisLink == 0 && GetTickCount64() - connectedAt < 2000) {
+                    // closed at once with nothing said: the server refuses us (server.py --single with another game on it)
+                    nextTry = GetTickCount64() + 5000;
+                    if (refusedLogs++ % 12 == 0)
+                        Log("badas: the server at %s:%d closed the link at once (another game on this port with --single?): "
+                            "retrying every 5 s; give this game its own server and badas_port", g_set.host, g_set.port);
+                } else {
+                    Log("badas: server closed the link: reconnecting");
+                    nextTry = GetTickCount64() + 500;
+                }
                 continue;
             }
             rx.insert(rx.end(), buf, buf + k);
@@ -554,6 +565,8 @@ void ClientThread() {
                 WireOutput w;
                 memcpy(&w, rx.data(), sizeof w);
                 TakeOutput(w);
+                ++answersThisLink;
+                refusedLogs = 0;
                 rx.erase(rx.begin(), rx.begin() + bytes);
             }
         } else if (!have) {
