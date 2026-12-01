@@ -1,0 +1,1240 @@
+{
+ "recordings": 20,
+ "frames": 29100,
+ "impacts_scored": 99,
+ "impacts_all": 172,
+ "negative_windows": 797,
+ "normal_driving_minutes": 25.5,
+ "auroc_smoothed": 0.8157484506292536,
+ "auroc_raw_q": 0.8144177027489449,
+ "operating_points": {
+  "0.05": {
+   "offset": -1.8099,
+   "recall": 0.242,
+   "mtta_s": 1.85,
+   "fa_rate_windows": 0.033,
+   "alerts_per_min_normal": 1.1
+  },
+  "0.10": {
+   "offset": -0.835,
+   "recall": 0.394,
+   "mtta_s": 1.84,
+   "fa_rate_windows": 0.059,
+   "alerts_per_min_normal": 2.0
+  },
+  "0.20": {
+   "offset": 0.5215,
+   "recall": 0.707,
+   "mtta_s": 2.35,
+   "fa_rate_windows": 0.198,
+   "alerts_per_min_normal": 7.54
+  }
+ },
+ "ade_best3": 6.91,
+ "ade_best3_n": 4682,
+ "ade_min3": 5.19,
+ "ade_min3_n": 4682,
+ "ade_best64": 17.25,
+ "ade_best64_n": 3339,
+ "ade_min64": 9.96,
+ "ade_min64_n": 3339,
+ "ade_cv3": 7.0,
+ "ade_cv3_n": 4682,
+ "ade_cv64": 16.79,
+ "ade_cv64_n": 3339,
+ "ade_fde_best64": 36.99,
+ "ade_fde_best64_n": 3339,
+ "ade_fde_min64": 16.65,
+ "ade_fde_min64_n": 3339,
+ "speed_head_over_game_median": 0.54,
+ "speed_head_mae_mps": 2.7,
+ "per_recording": [
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_c2/badas/20261201_093001.bdrec",
+   "frames": 3493,
+   "segments": 3,
+   "impacts": [
+    {
+     "t": 52.766666666666666,
+     "v": 3.9,
+     "dmg": 126,
+     "used": false
+    },
+    {
+     "t": 55.63333333333333,
+     "v": 1.9,
+     "dmg": 176,
+     "used": false
+    },
+    {
+     "t": 64.4,
+     "v": 2.4,
+     "dmg": 43,
+     "used": false
+    },
+    {
+     "t": 125.9,
+     "v": 15.5,
+     "dmg": 320,
+     "used": true
+    },
+    {
+     "t": 166.4,
+     "v": 1.2,
+     "dmg": 48,
+     "used": false
+    },
+    {
+     "t": 168.5,
+     "v": 12.4,
+     "dmg": 229,
+     "used": true
+    },
+    {
+     "t": 176.26666666666668,
+     "v": 13.3,
+     "dmg": 53,
+     "used": true
+    },
+    {
+     "t": 178.26666666666668,
+     "v": 10.5,
+     "dmg": 154,
+     "used": true
+    },
+    {
+     "t": 181.63333333333333,
+     "v": 0.7,
+     "dmg": 103,
+     "used": false
+    },
+    {
+     "t": 194.76666666666668,
+     "v": 5.1,
+     "dmg": 180,
+     "used": true
+    },
+    {
+     "t": 197.76666666666668,
+     "v": 1.9,
+     "dmg": 115,
+     "used": false
+    },
+    {
+     "t": 304.26666666666665,
+     "v": 8.6,
+     "dmg": 151,
+     "used": true
+    },
+    {
+     "t": 316.0,
+     "v": 5.9,
+     "dmg": 145,
+     "used": true
+    },
+    {
+     "t": 360.6333333333333,
+     "v": 0.4,
+     "dmg": 115,
+     "used": false
+    },
+    {
+     "t": 427.5,
+     "v": 7.3,
+     "dmg": 152,
+     "used": true
+    },
+    {
+     "t": 459.0,
+     "v": 4.9,
+     "dmg": 278,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 7.07
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_r2/badas/20261201_093115.bdrec",
+   "frames": 2229,
+   "segments": 2,
+   "impacts": [
+    {
+     "t": 39.13333333333333,
+     "v": 19.6,
+     "dmg": 134,
+     "used": true
+    },
+    {
+     "t": 46.266666666666666,
+     "v": 22.4,
+     "dmg": 507,
+     "used": true
+    },
+    {
+     "t": 50.5,
+     "v": 5.3,
+     "dmg": 115,
+     "used": true
+    },
+    {
+     "t": 55.266666666666666,
+     "v": 3.3,
+     "dmg": 308,
+     "used": false
+    },
+    {
+     "t": 100.63333333333334,
+     "v": 7.3,
+     "dmg": 114,
+     "used": true
+    },
+    {
+     "t": 123.63333333333334,
+     "v": 12.2,
+     "dmg": 255,
+     "used": true
+    },
+    {
+     "t": 130.5,
+     "v": 21.0,
+     "dmg": 589,
+     "used": true
+    },
+    {
+     "t": 137.63333333333333,
+     "v": 21.8,
+     "dmg": 235,
+     "used": true
+    },
+    {
+     "t": 143.4,
+     "v": 3.9,
+     "dmg": 110,
+     "used": false
+    },
+    {
+     "t": 169.4,
+     "v": 17.3,
+     "dmg": 549,
+     "used": true
+    },
+    {
+     "t": 175.9,
+     "v": 13.5,
+     "dmg": 148,
+     "used": true
+    },
+    {
+     "t": 195.13333333333333,
+     "v": 5.3,
+     "dmg": 147,
+     "used": true
+    },
+    {
+     "t": 197.5,
+     "v": 7.8,
+     "dmg": 157,
+     "used": true
+    },
+    {
+     "t": 214.13333333333333,
+     "v": 14.8,
+     "dmg": 91,
+     "used": true
+    },
+    {
+     "t": 217.0,
+     "v": 6.2,
+     "dmg": 111,
+     "used": true
+    },
+    {
+     "t": 220.9,
+     "v": 22.2,
+     "dmg": 314,
+     "used": true
+    },
+    {
+     "t": 229.63333333333333,
+     "v": 21.7,
+     "dmg": 308,
+     "used": true
+    },
+    {
+     "t": 237.63333333333333,
+     "v": 24.7,
+     "dmg": 401,
+     "used": true
+    },
+    {
+     "t": 240.9,
+     "v": 5.2,
+     "dmg": 82,
+     "used": true
+    },
+    {
+     "t": 244.5,
+     "v": 22.5,
+     "dmg": 180,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 7.65
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_r3/badas/20261201_093118.bdrec",
+   "frames": 2062,
+   "segments": 3,
+   "impacts": [
+    {
+     "t": 50.0,
+     "v": 11.9,
+     "dmg": 145,
+     "used": false
+    },
+    {
+     "t": 54.4,
+     "v": 0.4,
+     "dmg": 56,
+     "used": false
+    },
+    {
+     "t": 56.4,
+     "v": 0.3,
+     "dmg": 71,
+     "used": false
+    },
+    {
+     "t": 59.766666666666666,
+     "v": 0.2,
+     "dmg": 310,
+     "used": false
+    },
+    {
+     "t": 63.766666666666666,
+     "v": 19.8,
+     "dmg": 279,
+     "used": true
+    },
+    {
+     "t": 69.13333333333334,
+     "v": 1.2,
+     "dmg": 58,
+     "used": false
+    },
+    {
+     "t": 94.26666666666667,
+     "v": 15.2,
+     "dmg": 319,
+     "used": true
+    },
+    {
+     "t": 112.63333333333334,
+     "v": 19.6,
+     "dmg": 831,
+     "used": true
+    },
+    {
+     "t": 145.76666666666668,
+     "v": 21.6,
+     "dmg": 187,
+     "used": true
+    },
+    {
+     "t": 149.9,
+     "v": 10.2,
+     "dmg": 130,
+     "used": true
+    },
+    {
+     "t": 151.9,
+     "v": 1.2,
+     "dmg": 126,
+     "used": false
+    },
+    {
+     "t": 154.63333333333333,
+     "v": 4.8,
+     "dmg": 54,
+     "used": true
+    },
+    {
+     "t": 159.4,
+     "v": 19.7,
+     "dmg": 182,
+     "used": true
+    },
+    {
+     "t": 161.4,
+     "v": 13.0,
+     "dmg": 88,
+     "used": true
+    },
+    {
+     "t": 169.26666666666668,
+     "v": 6.1,
+     "dmg": 102,
+     "used": true
+    },
+    {
+     "t": 171.26666666666668,
+     "v": 5.3,
+     "dmg": 78,
+     "used": true
+    },
+    {
+     "t": 192.5,
+     "v": 15.8,
+     "dmg": 341,
+     "used": true
+    },
+    {
+     "t": 197.4,
+     "v": 3.7,
+     "dmg": 89,
+     "used": false
+    },
+    {
+     "t": 199.4,
+     "v": 1.3,
+     "dmg": 113,
+     "used": false
+    },
+    {
+     "t": 348.76666666666665,
+     "v": 15.9,
+     "dmg": 272,
+     "used": false
+    },
+    {
+     "t": 351.4,
+     "v": 4.2,
+     "dmg": 138,
+     "used": false
+    },
+    {
+     "t": 354.76666666666665,
+     "v": 8.4,
+     "dmg": 194,
+     "used": true
+    },
+    {
+     "t": 356.9,
+     "v": 1.9,
+     "dmg": 56,
+     "used": false
+    },
+    {
+     "t": 360.9,
+     "v": 14.1,
+     "dmg": 272,
+     "used": true
+    },
+    {
+     "t": 362.9,
+     "v": 2.9,
+     "dmg": 72,
+     "used": false
+    },
+    {
+     "t": 364.9,
+     "v": 0.7,
+     "dmg": 105,
+     "used": false
+    },
+    {
+     "t": 370.1333333333333,
+     "v": 10.8,
+     "dmg": 226,
+     "used": true
+    },
+    {
+     "t": 421.26666666666665,
+     "v": 14.4,
+     "dmg": 234,
+     "used": false
+    },
+    {
+     "t": 429.9,
+     "v": 20.6,
+     "dmg": 192,
+     "used": true
+    },
+    {
+     "t": 431.9,
+     "v": 26.2,
+     "dmg": 508,
+     "used": true
+    },
+    {
+     "t": 435.4,
+     "v": 8.4,
+     "dmg": 107,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 5.78
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_c3/badas/20261201_093245.bdrec",
+   "frames": 2149,
+   "segments": 4,
+   "impacts": [
+    {
+     "t": 23.9,
+     "v": 2.8,
+     "dmg": 217,
+     "used": false
+    },
+    {
+     "t": 84.4,
+     "v": 12.3,
+     "dmg": 387,
+     "used": true
+    },
+    {
+     "t": 87.9,
+     "v": 6.4,
+     "dmg": 185,
+     "used": true
+    },
+    {
+     "t": 89.9,
+     "v": 5.6,
+     "dmg": 211,
+     "used": true
+    },
+    {
+     "t": 97.5,
+     "v": 8.4,
+     "dmg": 278,
+     "used": true
+    },
+    {
+     "t": 104.63333333333334,
+     "v": 3.8,
+     "dmg": 369,
+     "used": false
+    },
+    {
+     "t": 167.26666666666668,
+     "v": 19.4,
+     "dmg": 617,
+     "used": true
+    },
+    {
+     "t": 172.76666666666668,
+     "v": 8.0,
+     "dmg": 304,
+     "used": true
+    },
+    {
+     "t": 174.9,
+     "v": 0.4,
+     "dmg": 137,
+     "used": false
+    },
+    {
+     "t": 180.13333333333333,
+     "v": 8.1,
+     "dmg": 386,
+     "used": true
+    },
+    {
+     "t": 182.13333333333333,
+     "v": 5.9,
+     "dmg": 60,
+     "used": true
+    },
+    {
+     "t": 214.26666666666668,
+     "v": 3.8,
+     "dmg": 107,
+     "used": false
+    },
+    {
+     "t": 223.13333333333333,
+     "v": 2.6,
+     "dmg": 96,
+     "used": false
+    },
+    {
+     "t": 226.4,
+     "v": 4.4,
+     "dmg": 286,
+     "used": false
+    },
+    {
+     "t": 249.5,
+     "v": 4.4,
+     "dmg": 97,
+     "used": false
+    },
+    {
+     "t": 251.5,
+     "v": 3.3,
+     "dmg": 51,
+     "used": false
+    },
+    {
+     "t": 255.4,
+     "v": 6.7,
+     "dmg": 217,
+     "used": true
+    },
+    {
+     "t": 257.9,
+     "v": 0.6,
+     "dmg": 134,
+     "used": false
+    },
+    {
+     "t": 425.6333333333333,
+     "v": 17.7,
+     "dmg": 233,
+     "used": true
+    },
+    {
+     "t": 433.6333333333333,
+     "v": 19.2,
+     "dmg": 115,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 5.56
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_r4/badas/20261201_094046.bdrec",
+   "frames": 1374,
+   "segments": 3,
+   "impacts": [
+    {
+     "t": 21.5,
+     "v": 1.7,
+     "dmg": 51,
+     "used": false
+    },
+    {
+     "t": 26.766666666666666,
+     "v": 17.5,
+     "dmg": 111,
+     "used": true
+    },
+    {
+     "t": 30.133333333333333,
+     "v": 4.0,
+     "dmg": 78,
+     "used": false
+    },
+    {
+     "t": 32.13333333333333,
+     "v": 6.0,
+     "dmg": 78,
+     "used": true
+    },
+    {
+     "t": 37.13333333333333,
+     "v": 6.1,
+     "dmg": 151,
+     "used": true
+    },
+    {
+     "t": 41.266666666666666,
+     "v": 18.0,
+     "dmg": 457,
+     "used": true
+    },
+    {
+     "t": 72.0,
+     "v": 13.0,
+     "dmg": 352,
+     "used": true
+    },
+    {
+     "t": 76.13333333333334,
+     "v": 5.4,
+     "dmg": 150,
+     "used": true
+    },
+    {
+     "t": 78.63333333333334,
+     "v": 15.1,
+     "dmg": 423,
+     "used": true
+    },
+    {
+     "t": 83.26666666666667,
+     "v": 5.6,
+     "dmg": 189,
+     "used": true
+    },
+    {
+     "t": 85.26666666666667,
+     "v": 0.4,
+     "dmg": 82,
+     "used": false
+    },
+    {
+     "t": 116.4,
+     "v": 5.4,
+     "dmg": 139,
+     "used": true
+    },
+    {
+     "t": 118.4,
+     "v": 0.6,
+     "dmg": 75,
+     "used": false
+    },
+    {
+     "t": 120.4,
+     "v": 0.0,
+     "dmg": 102,
+     "used": false
+    },
+    {
+     "t": 122.4,
+     "v": 0.0,
+     "dmg": 93,
+     "used": false
+    },
+    {
+     "t": 127.76666666666667,
+     "v": 10.6,
+     "dmg": 502,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 4.44
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_r5/badas/20261201_094055.bdrec",
+   "frames": 1902,
+   "segments": 6,
+   "impacts": [
+    {
+     "t": 94.13333333333334,
+     "v": 14.6,
+     "dmg": 393,
+     "used": false
+    },
+    {
+     "t": 96.4,
+     "v": 0.4,
+     "dmg": 287,
+     "used": false
+    },
+    {
+     "t": 98.4,
+     "v": 4.5,
+     "dmg": 86,
+     "used": true
+    },
+    {
+     "t": 104.5,
+     "v": 23.8,
+     "dmg": 342,
+     "used": true
+    },
+    {
+     "t": 110.4,
+     "v": 15.0,
+     "dmg": 323,
+     "used": true
+    },
+    {
+     "t": 121.5,
+     "v": 0.4,
+     "dmg": 49,
+     "used": false
+    },
+    {
+     "t": 124.26666666666667,
+     "v": 3.2,
+     "dmg": 127,
+     "used": false
+    },
+    {
+     "t": 133.63333333333333,
+     "v": 9.1,
+     "dmg": 184,
+     "used": true
+    },
+    {
+     "t": 142.63333333333333,
+     "v": 13.6,
+     "dmg": 434,
+     "used": true
+    },
+    {
+     "t": 165.4,
+     "v": 1.1,
+     "dmg": 82,
+     "used": false
+    },
+    {
+     "t": 168.4,
+     "v": 4.4,
+     "dmg": 112,
+     "used": true
+    },
+    {
+     "t": 171.63333333333333,
+     "v": 7.0,
+     "dmg": 354,
+     "used": true
+    },
+    {
+     "t": 179.76666666666668,
+     "v": 8.4,
+     "dmg": 253,
+     "used": true
+    },
+    {
+     "t": 182.13333333333333,
+     "v": 24.3,
+     "dmg": 816,
+     "used": true
+    },
+    {
+     "t": 187.13333333333333,
+     "v": 9.0,
+     "dmg": 270,
+     "used": true
+    },
+    {
+     "t": 191.9,
+     "v": 10.5,
+     "dmg": 405,
+     "used": true
+    },
+    {
+     "t": 250.13333333333333,
+     "v": 7.7,
+     "dmg": 54,
+     "used": true
+    },
+    {
+     "t": 265.76666666666665,
+     "v": 12.7,
+     "dmg": 392,
+     "used": true
+    },
+    {
+     "t": 267.76666666666665,
+     "v": 9.5,
+     "dmg": 48,
+     "used": true
+    },
+    {
+     "t": 275.1333333333333,
+     "v": 21.3,
+     "dmg": 169,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 5.01
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_c4/badas/20261201_094208.bdrec",
+   "frames": 3486,
+   "segments": 4,
+   "impacts": [
+    {
+     "t": 53.4,
+     "v": 7.4,
+     "dmg": 78,
+     "used": true
+    },
+    {
+     "t": 56.4,
+     "v": 11.6,
+     "dmg": 357,
+     "used": true
+    },
+    {
+     "t": 288.76666666666665,
+     "v": 2.4,
+     "dmg": 147,
+     "used": false
+    },
+    {
+     "t": 380.6333333333333,
+     "v": 7.9,
+     "dmg": 156,
+     "used": true
+    },
+    {
+     "t": 406.6333333333333,
+     "v": 0.0,
+     "dmg": 64,
+     "used": false
+    },
+    {
+     "t": 408.6333333333333,
+     "v": 0.0,
+     "dmg": 46,
+     "used": false
+    }
+   ],
+   "mean_speed_mps": 5.78
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_c5/badas/20261201_095702.bdrec",
+   "frames": 3280,
+   "segments": 4,
+   "impacts": [
+    {
+     "t": 22.0,
+     "v": 1.1,
+     "dmg": 800,
+     "used": false
+    },
+    {
+     "t": 88.4,
+     "v": 5.9,
+     "dmg": 145,
+     "used": true
+    },
+    {
+     "t": 93.5,
+     "v": 0.8,
+     "dmg": 77,
+     "used": false
+    },
+    {
+     "t": 181.13333333333333,
+     "v": 4.7,
+     "dmg": 48,
+     "used": true
+    },
+    {
+     "t": 261.26666666666665,
+     "v": 1.8,
+     "dmg": 46,
+     "used": false
+    },
+    {
+     "t": 263.5,
+     "v": 2.5,
+     "dmg": 50,
+     "used": false
+    },
+    {
+     "t": 281.5,
+     "v": 1.7,
+     "dmg": 142,
+     "used": false
+    },
+    {
+     "t": 293.1333333333333,
+     "v": 3.0,
+     "dmg": 60,
+     "used": false
+    },
+    {
+     "t": 406.76666666666665,
+     "v": 3.7,
+     "dmg": 42,
+     "used": false
+    },
+    {
+     "t": 423.26666666666665,
+     "v": 6.8,
+     "dmg": 252,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 4.64
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_r6/badas/20261201_095703.bdrec",
+   "frames": 1729,
+   "segments": 4,
+   "impacts": [
+    {
+     "t": 44.63333333333333,
+     "v": 23.1,
+     "dmg": 342,
+     "used": true
+    },
+    {
+     "t": 47.0,
+     "v": 23.0,
+     "dmg": 230,
+     "used": true
+    },
+    {
+     "t": 53.13333333333333,
+     "v": 15.1,
+     "dmg": 201,
+     "used": true
+    },
+    {
+     "t": 55.13333333333333,
+     "v": 0.8,
+     "dmg": 41,
+     "used": false
+    },
+    {
+     "t": 59.766666666666666,
+     "v": 9.9,
+     "dmg": 295,
+     "used": true
+    },
+    {
+     "t": 61.766666666666666,
+     "v": 0.3,
+     "dmg": 250,
+     "used": false
+    },
+    {
+     "t": 63.766666666666666,
+     "v": 0.0,
+     "dmg": 212,
+     "used": false
+    },
+    {
+     "t": 68.63333333333334,
+     "v": 2.2,
+     "dmg": 151,
+     "used": false
+    },
+    {
+     "t": 72.9,
+     "v": 5.8,
+     "dmg": 281,
+     "used": true
+    },
+    {
+     "t": 104.9,
+     "v": 2.6,
+     "dmg": 90,
+     "used": false
+    },
+    {
+     "t": 107.5,
+     "v": 8.2,
+     "dmg": 358,
+     "used": true
+    },
+    {
+     "t": 109.5,
+     "v": 0.2,
+     "dmg": 58,
+     "used": false
+    },
+    {
+     "t": 115.76666666666667,
+     "v": 4.8,
+     "dmg": 58,
+     "used": true
+    },
+    {
+     "t": 117.76666666666667,
+     "v": 0.9,
+     "dmg": 168,
+     "used": false
+    },
+    {
+     "t": 135.9,
+     "v": 0.2,
+     "dmg": 98,
+     "used": false
+    },
+    {
+     "t": 139.26666666666668,
+     "v": 0.2,
+     "dmg": 49,
+     "used": false
+    },
+    {
+     "t": 141.4,
+     "v": 1.4,
+     "dmg": 59,
+     "used": false
+    },
+    {
+     "t": 151.0,
+     "v": 20.0,
+     "dmg": 552,
+     "used": true
+    },
+    {
+     "t": 156.26666666666668,
+     "v": 9.5,
+     "dmg": 118,
+     "used": true
+    },
+    {
+     "t": 186.0,
+     "v": 3.4,
+     "dmg": 183,
+     "used": false
+    },
+    {
+     "t": 416.26666666666665,
+     "v": 17.2,
+     "dmg": 135,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 3.76
+  },
+  {
+   "rec": "/mnt/gta2/badas_drive/live_ad1/20261201_100538.bdrec",
+   "frames": 202,
+   "segments": 1,
+   "impacts": [
+    {
+     "t": 0.9,
+     "v": 5.1,
+     "dmg": 800,
+     "used": false
+    },
+    {
+     "t": 10.9,
+     "v": 0.0,
+     "dmg": 800,
+     "used": false
+    },
+    {
+     "t": 13.133333333333333,
+     "v": 0.0,
+     "dmg": 800,
+     "used": false
+    },
+    {
+     "t": 15.266666666666667,
+     "v": 0.0,
+     "dmg": 800,
+     "used": false
+    }
+   ],
+   "mean_speed_mps": 6.63
+  },
+  {
+   "rec": "/mnt/gta2/badas_drive/live_ad1/20261201_100610.bdrec",
+   "frames": 362,
+   "segments": 2,
+   "impacts": [
+    {
+     "t": 27.133333333333333,
+     "v": 13.3,
+     "dmg": 800,
+     "used": false
+    },
+    {
+     "t": 45.63333333333333,
+     "v": 0.0,
+     "dmg": 800,
+     "used": false
+    }
+   ],
+   "mean_speed_mps": 5.6
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad2/badas/20261201_100513.bdrec",
+   "frames": 651,
+   "segments": 1,
+   "impacts": [
+    {
+     "t": 2.7666666666666666,
+     "v": 10.0,
+     "dmg": 204,
+     "used": false
+    }
+   ],
+   "mean_speed_mps": 1.27
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad2/badas/20261201_100645.bdrec",
+   "frames": 1464,
+   "segments": 2,
+   "impacts": [
+    {
+     "t": 110.0,
+     "v": 0.0,
+     "dmg": 50,
+     "used": false
+    },
+    {
+     "t": 125.5,
+     "v": 2.0,
+     "dmg": 60,
+     "used": false
+    },
+    {
+     "t": 128.63333333333333,
+     "v": 14.1,
+     "dmg": 58,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 0.41
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad2/badas/20261201_100953.bdrec",
+   "frames": 2286,
+   "segments": 2,
+   "impacts": [],
+   "mean_speed_mps": 0.0
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad3/badas/20261201_101702.bdrec",
+   "frames": 79,
+   "segments": 2,
+   "impacts": [],
+   "mean_speed_mps": 10.67
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad3/badas/20261201_101715.bdrec",
+   "frames": 324,
+   "segments": 2,
+   "impacts": [
+    {
+     "t": 45.4,
+     "v": 5.1,
+     "dmg": 53,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 7.81
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad3/badas/20261201_101800.bdrec",
+   "frames": 715,
+   "segments": 2,
+   "impacts": [
+    {
+     "t": 78.76666666666667,
+     "v": 9.4,
+     "dmg": 131,
+     "used": true
+    }
+   ],
+   "mean_speed_mps": 9.08
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad4/badas/20261201_101526.bdrec",
+   "frames": 198,
+   "segments": 1,
+   "impacts": [],
+   "mean_speed_mps": 6.61
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad4/badas/20261201_101556.bdrec",
+   "frames": 555,
+   "segments": 2,
+   "impacts": [],
+   "mean_speed_mps": 5.39
+  },
+  {
+   "rec": "/mnt/gta2/gta2-linux/out/badas_ad4/badas/20261201_101711.bdrec",
+   "frames": 560,
+   "segments": 2,
+   "impacts": [],
+   "mean_speed_mps": 8.18
+  }
+ ]
+}

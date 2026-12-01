@@ -166,3 +166,372 @@ Frames: `out/ad_*/ad_sheet.jpg` (contact sheets, a shot every 4 s, made by `game
 - No look behind or to the side while changing lanes (the lane line can step across one cell before a
   turn); the gap rule only sees what is on the route ahead.
 - The damage word also rises from gunfire and fire, so *hits* over-counts collisions in a gang fight.
+
+## BADAS (safety layer)
+
+BADAS is the safety layer of Auto Drive. The car drives itself on rule-based navigation; Nexar's
+**BADAS-3 edge** model watches the road from a dashcam on the car and gives two things:
+
+- a collision risk, which drives the emergency brake;
+- the future ego trajectory, which the overlay draws on the road.
+
+The model is `empiricearth/badas-3.0-edge` on Hugging Face: a 29.1M-parameter causal ViT-S with a
+128 px input at 8 fps, 2-frame tubelets and a KV cache. It runs two phase streams, so it gives one
+output every 0.125 s. Its heads are collision risk, a six-mode 6.4 s trajectory with a selector,
+ego speed and pose, and a long past path from MotionStream. The weights are never committed to this
+repository. `server.py` downloads them from Hugging Face.
+
+### Architecture
+
+```
+gta2dx9.dll (render thread)                         tools/badas_drive/server.py (Python, CUDA or CPU)
+  every 1/8 game second, while the link runs:
+  WorldView::BadasDashcamPass                         StreamGuard: restart on a cut, a gap,
+    sky + DrawWorld + sprite pass from the dashcam      a time step outside 0.06-0.2 s, a jump > 3 blocks
+    -> 256x256 target (own, states captured)          StreamingSession (badas3), 2 phase streams, long ego
+    StretchRect (linear) -> 128x128                   q = sigmoid(logit + b), RiskSmoother @ 8 Hz,
+    event query; once the GPU is done (>= 2 frames):    alert at >= 0.75
+    GetRenderTargetData -> system memory -> RGB       answer: risk, alert, 6 x 64 trajectory, probs,
+  client thread (Winsock, TCP 127.0.0.1:47820)          speed, past path
+    newest frame out (an unsent older one dropped,  <-
+    flagged as a cut), answers in -> BadasLatest()
+```
+
+**When it runs.** The link is off unless Auto Drive calls `BadasSetAutoDrive(true)`, or
+`[auto_drive] badas=1` (or `GTA2DX9_BADAS=1`) is set. While it is off, nothing is drawn, read back or
+sent. A frame is captured only while the player is at the wheel in a settled street view (third or
+first person, with no view move in progress). The classic top-down view draws cars as flat sprites, so
+a dashcam there would show the model nothing it knows. When a frame is skipped, the next one carries a
+cut, and the server restarts the stream; outputs come back 2 s later.
+
+**The dashcam.** BADAS was trained on real dashcams, so the camera copies one. The training dashcams
+(the same assumption as `~/badas-trajectory/carla_drive`) record 1920x1080 at 75 degrees horizontal
+FOV, about 1.4 m above the road, pitched about 3 degrees down. Each frame is squashed, not cropped,
+to a square (`preprocessor_config.json`: `resize_mode squash_area`).
+
+The pass sets `fovY = 2 atan(tan(37.5 deg) / aspect)` at the back buffer's aspect, which `DrawWorld`
+uses for its projection, and renders into a square target. That is the same squash. The eye sits
+1.40 m above the car's ground (0.35 block at 4 m a block), pitched -3 degrees, with no roll.
+
+The eye is placed 0.03 block ahead of the drawn body's nose (from this frame's car footprint;
+0.55 block when there is none). A camera on the windscreen sat inside the player's own body in the
+third-person view: the first recordings showed the inside of the car. In first person it saw the
+cockpit, wheel and hands. At the nose it sees neither.
+
+This placement has a cost: the camera is about 2 m further forward than a real windscreen camera, so
+obstacles look about 2 m closer than the model learned. That pushes the risk to rise slightly early,
+not late. All of this is configurable: `badas_cam_height_m`, `badas_cam_ahead`, `badas_cam_pitch` and
+`badas_hfov`.
+
+**Why after the main world.** The pass runs after the main frame's `EndWorldShading`. By then the
+post-processing pass has resolved, so it is no longer active or recording shadow casters. Run earlier,
+the dashcam's draws would have gone into the frame's shadow casters, and its `Resolve` would have
+post-processed the main frame with the dashcam's camera.
+
+The dashcam frame therefore has no post-processing: no shadows, no AO and no tone map. The main
+view's state is restored by a `D3DSBT_ALL` state block and by putting back the saved render and depth
+targets.
+
+The sprite pass (`LiveGeometry::Draw`) runs a second time in those frames. It recomputes its per-call
+state from the camera it is given, and the main frame's pass has already run, so the main picture does
+not change. Per-frame counters do advance twice in those frames. No visible effect was seen in the
+recorded runs.
+
+**Under RTX Remix.** The sprite pass submits Remix API instances (`DrawInstance`). A second pass would
+put every car into the path-traced scene twice, and a second camera in the frame is exactly what
+QA5090-TDR-2 guards against. So on the Remix device the offscreen pass never runs.
+
+Instead, `badas_capture=auto` downsamples the main view, and only in first person, where the main
+camera is a dashcam (`[camera] dashcam=1` gives the clean dashcam look). No camera other than the
+player's ever reaches Remix, so there is no cut and no extra geometry. See "Remix" below for what this
+gives.
+
+**Frame timing.** GTA2 steps its simulation once per rendered frame (docs/throughput.md), so game time
+is the count of unpaused level frames divided by 30. A frame is captured when `floor(frames * 8 / 30)`
+changes, so the spacing is 3 or 4 game frames (0.100 or 0.133 s, 0.125 s on average). The model sees
+game time, not wall time, so a slow game or `GTA2_SPEED` still feeds it 8 fps.
+
+The DLL marks a cut after any of these:
+- a pause (GTA2's focus-pause byte);
+- leaving the car;
+- a view without 3D cars;
+- a capture-mode change;
+- a dropped frame;
+- a jump of more than 2.5 blocks.
+
+The server also restarts on its own checks.
+
+### Interface (`dll/src/badas_link.h`)
+
+```c++
+struct BadasOutput {
+  uint32_t seq; double t_game; float risk_q; float risk_smoothed; uint8_t alert; float speed_mps;
+  int n_modes; int n_steps; float dt; float mode_prob[6]; int best_mode;
+  float traj[6][64][2];   // ego frame metres: x forward, y left
+  int n_long; float long_path[128][2];
+  float metres_per_block;
+};
+bool BadasLatest(BadasOutput* out); // false if no output newer than 0.5 s
+```
+
+- `traj[m][i]` is the position at `(i + 1) * dt` (`dt` = 0.1 s, so 64 steps cover 6.4 s), in the car's
+  frame at the time of the frame. Divide by `metres_per_block` to get blocks.
+- `mode_prob` is the softmax of the selector's logits, and `best_mode` is its argmax (the mode the
+  model recommends).
+- `speed_mps` is the model's own speed head.
+- `long_path` is MotionStream's online past path: `(0, 0)` first, then points 0.5 s apart going back.
+- `risk_q` is `sigmoid(logit + b)`, and `risk_smoothed` is its value after the shipped smoother.
+  `alert` is set when `risk_smoothed` is at least 0.75.
+- `BadasLatest` returns false while the server is down, while the stream warms up (2 s after any
+  cut), during a pause, or when the newest answer is older than 0.5 s of wall clock or game time.
+
+Other calls:
+- `BadasSetAutoDrive(bool)`: called by Auto Drive.
+- `BadasActive()`, `BadasMockMode()`, `BadasMetresPerBlock()`.
+- `BadasFrame`, `BadasDashcamCamera`, `BadasBeginCapture`, `BadasEndCapture` and
+  `BadasCaptureMainView`: used by world_view only.
+
+**Mock** (`GTA2DX9_BADAS_MOCK=1` or `[auto_drive] badas_mock=1`): no capture and no socket. Every
+1/8 s the DLL makes an output from the game itself:
+- six modes at the car's speed: straight, two gentle and two sharper curves, and a braking mode;
+- risk from the time to reach the nearest car ahead in the lane, using the same smoother and alert
+  rule;
+- the past path from the car's own positions.
+
+**Wire protocol** (little-endian, packed; `badas_link.cpp` and `server.py`):
+- Frame: a 64-byte header (`'BDF1'`, header size, seq, flags, `t_game` double, w, h, x/y/z in blocks
+  in the game frame, heading = `atan2(dirY, dirX)`, speed in blocks/s, metres per block, the car's
+  damage counter), then w x h x 3 bytes of RGB.
+- Flags: 1 = in vehicle, 2 = cut, 4 = Remix, 8 = main view.
+- Answer: 4196 bytes (`'BDO1'`, size, seq, flags, t, q, smoothed, alert, speed, n_modes, n_steps,
+  dt, probs[6], best, traj[768], n_long, long[256], metres per block, server ms, raw logit).
+
+### Metres per block: 4 m (one value for the whole of Auto Drive)
+
+Auto Drive uses **4.0 m per block** everywhere:
+- the core's km/h;
+- the overlay, which reads `BadasOutput.metres_per_block`;
+- the link (`kBadasMetresPerBlock`, `[auto_drive] metres_per_block=4`);
+- the city map (`[citymap] metres_per_block=4`) and the Remix scene scale (`sceneScale` 0.0025).
+
+The evidence:
+
+| measure | game | real | m per block |
+|---|---|---|---|
+| car length (a car sprite is one block, the bodies are fitted to it) | 1.0 block | sedan 4.7 m | 4.7 |
+| car roof (car_bodies.cpp) | 0.35-0.37 block | 1.45 m | 4.0 |
+| adult figure (`kPedHeight`, scaled from the roofs) | 0.46 block | 1.75 m | 3.8 |
+| parking meter / mailbox props | 0.36 / 0.31 block | 1.3 / 1.2 m | 3.6 / 3.9 |
+| BADAS's own speed head, Auto Drive's smooth driving (dashcam 1.4 m = 0.32 block in these runs) | 0.86 x game speed at 4.4 m a block | | 3.8 |
+
+The cars span 4.0-4.7 m per block, and people, props and the model's visual speed estimate give
+3.6-3.9. 4.0 sits in the middle of that range and is the value the rest of the program already uses.
+
+The dashcam height in blocks follows from this value: 1.40 m / 4.0 = 0.35 block, the height of a car's
+roof. Changing `metres_per_block` moves the camera with it. That keeps the model's metres and the
+game's blocks consistent, because image geometry scales with camera height.
+
+The evaluation below was recorded before the value was unified, at 4.4 (camera 0.32 block, ground
+truth converted at 4.4 m a block). At 4.0, metric errors would come out about 9 % smaller; the risk
+numbers do not depend on the scale.
+
+The speed head only reads 0.5 x the game's speed under the scripted test driver. That driver pulses
+the throttle (0 to 20 m/s in about 2 s, then braking). Under Auto Drive's smooth driving it reads
+0.86 x, with a mean absolute error of 1.0 m/s.
+
+Speeds at 4 m a block:
+- the scripted route driver's cap of 4 blocks/s is 16 m/s (58 km/h);
+- the fastest car in the ram runs reached 5.6 blocks/s (22.5 m/s, 81 km/h);
+- Auto Drive cruises at 55 km/h.
+
+### Latency
+
+All measurements were taken on Tokyo: an L4 GPU, a shared Xeon host, the game under Wine at
+1280x720.
+
+**Service, per answer**
+- 60-62 ms median, 74-77 ms p95 (bf16 trunk; fp32 is the same).
+- The model step alone is 54 ms. It is bound by the CPU (Python and kernel launches in the rotary
+  attention and the selector heads), not by the GPU.
+- The first tick after a start takes about 1 s (warm-up).
+- A desktop CPU (the 5090 machine) should be several times faster.
+- Anything under 125 ms keeps up with 8 Hz.
+
+**Round trip in the renderer** (frame sent to answer received, `badas: 10 s` log line)
+- 66 ms average, 80-120 ms worst, in two live runs (`badas_live1` and `badas_ad1`, with the service on
+  the host).
+- No frame was dropped and there were no restarts during driving.
+
+**Render-thread cost**
+
+| | per captured frame (1 in 3.75) | per game frame |
+|---|---|---|
+| Dashcam pass (CPU, wined3d) | 12-15 ms: sky + world 3 ms, sprite pass 6-17 ms | about 3.5-4 ms |
+| Readback | 0.35-1.3 ms average | about 0.1-0.35 ms |
+
+The readback starts at least two frames after the draw, once the event query reports done, and runs
+at the top of the next frame. Reading it back in the middle of the frame cost 4-8 ms on average,
+because wined3d's `GetRenderTargetData` first drains the frame queued so far.
+
+The sprite pass dominates. It is the second run of `LiveGeometry::Draw`, the price of having real cars
+in the dashcam.
+
+**From dashcam instant to the answer in `BadasLatest`**
+- 2 frames of readback delay (67 ms at 30 fps), plus transfer, plus 66 ms: about 0.13-0.15 s.
+- That is about one output period.
+- `t_game` in the answer is the frame's own game time, so a consumer can age it.
+
+Other overheads: socket, conversion, and an unsent frame being replaced (newest wins).
+
+
+### Evaluation on in-game footage
+
+**Footage.** 20 recordings, 29,100 dashcam frames (61 min at 8 Hz), all with the plain renderer on
+Tokyo, recorded through the live link (`server.py --record`):
+
+- **Scripted** (`gamerun/keys_badas.sh`, `badas_scen.py`): 9 runs of about 7 minutes in Downtown
+  (wil), at clocks from 10:00 to 17:30.
+  - `cruise`: mission_lib's smooth route driver along the Downtown legs.
+  - `ram`: drive at the nearest car ahead at full throttle, or every fourth time turn into the wall
+    beside the road; back off; repeat.
+  - `mixed`: both.
+  - Third person, with about 30 % first person.
+- **Auto Drive** (ad-core's `ad_test.py` with the link turned on by Auto Drive itself): 4 runs in
+  Downtown, Industrial (ste) and Residential (bil), at 11:00-16:00. That is 1.4 km of normal city
+  driving.
+
+**Labels and protocol** (`eval_clips.py`, which replays each recording through the service's own
+path):
+- An impact is a rise of at least 40 in the car's damage counter, read from every frame, at the
+  start of a burst (merged within 2 s).
+- An impact is scored when the car was doing at least 4.4 m/s over the 0.5 s before it, and the
+  stream had at least 2 s of outputs before it. 99 of the 172 impacts met that; the rest were slow
+  scrapes or came right after a restart.
+- A positive clip is the 4 s ending at the impact.
+- Negative clips are 4 s windows (2 s step) while moving, with no impact from 6 s after the window
+  to 3 s before it (797 windows; 25.5 min of normal driving).
+- The clip score is the window's maximum. AUROC is clip-level, as in the BADAS benchmarks.
+
+**Collision risk**
+
+| | all 20 | scripted 9 | Auto Drive 11 recordings |
+|---|---|---|---|
+| impacts scored / negative windows | 99 / 797 | 96 / 692 | 3 / 105 |
+| AUROC, smoothed risk | **0.816** | 0.814 | 0.78 (3 impacts: not meaningful) |
+| AUROC, raw q | 0.814 | 0.811 | 0.79 |
+
+**Operating points** (smoothed risk at least 0.75, all 20 recordings; "FA windows" is the share of
+negative 4 s windows with an alert)
+
+| offset (bundle.json) | recall | mean TTA of the alert | FA windows | alerts per minute, normal driving |
+|---|---|---|---|---|
+| 5 % (shipped, -1.8099) | 0.24 | 1.85 s | 3.3 % | 1.1 |
+| 10 % (-0.835) | 0.39 | 1.84 s | 5.9 % | 2.0 |
+| 20 % (+0.5215) | 0.71 | 2.35 s | 19.8 % | 7.5 |
+
+What the plots show (in `docs/auto-drive/`: `badas_roc.png` is the ROC, `badas_risk_ram.png` is the ram run r2, and
+`badas_risk_autodrive.png` and `badas_speed_autodrive.png` come from Auto Drive; `badas_eval_summary.json` holds the numbers):
+- Risk rises before most rams.
+- It also rises on the approach and back-off manoeuvres in between, and in heavy traffic.
+- In Auto Drive's normal driving it stays low at 5 %: below 0.25 smoothed in `ad3`, with one
+  20 %-offset excursion past 0.75 behind a car in a queue.
+
+Compared with real footage, the in-game rank quality (AUROC 0.82) is below the model's real-dashcam
+numbers (0.85-0.99 deployed-stream AUROC). The 5 % point's recall here (0.24) matches its Kaggle
+recall (0.31) more than its DoTA recall (0.81). So the synthetic look costs some separation, but the
+model clearly works on it.
+
+**Trajectory** (metres at 4.4 m a block; only futures where the car keeps moving forward, starting
+above 2 m/s; best = the selector's mode, min = best of six, CV = constant velocity straight ahead at
+the game speed)
+
+| | ADE 3 s best / min6 / CV | ADE 6.4 s best / min6 / CV | FDE 6.4 s best / min6 |
+|---|---|---|---|
+| Auto Drive (739 / 508 samples) | **5.5** / 3.9 / 6.3 | 16.8 / 9.1 / 18.9 | 39 / 16 |
+| scripted (3943 / 2831) | 7.2 / 5.4 / 7.1 | 17.3 / 10.1 / 16.4 | 37 / 17 |
+
+Under Auto Drive the selected mode beats a straight line by 13 % at 3 s and 11 % at 6.4 s, and the
+best of the six modes is 38 % better. Under the scripted driver, with its stop-go throttle, stalls and
+reversing, nothing beats a straight line.
+
+The errors are large next to real driving (minADE6 1.0-1.3 m in the model card). That is expected for
+three reasons:
+- GTA2's cars accelerate and brake far harder than real ones.
+- They corner on a one-block grid.
+- The 4 s horizons often cross a 90-degree junction turn.
+
+The trajectory is fed the game's speed (`--speed-source sensor`). With the model's own speed it would
+inherit the head's under-reading.
+
+**Remix**
+
+No Remix footage could be scored.
+
+Four Remix runs on the RTX PRO 6000 (`/gta2/adbadas/badasremix.sh`, the demo6k4e rig, first person
+with `[camera] dashcam=1`, the in-container recorder) were all ended by the renderer's own stall
+watchdog 1-1.5 min in, before the player reached a car:
+
+| run | DLL | link | clock | ended by the watchdog |
+|---|---|---|---|---|
+| `badas_rx1` | this branch | on | 13:00 | yes |
+| `badas_rx2` | this branch | on | 13:00 | yes |
+| `badas_rx3` | this branch | on | 21:30 | yes |
+| `badas_rx4` | this branch | **off** | 13:00 | yes |
+| `badas_rx5` | the rig's older 4e9b67c2 stage DLL, no BADAS code | - | 13:00 | **no** |
+
+What the hangs look like:
+- The game thread is blocked inside d3d9 under `gbh_EndScene`, with present stalls of up to 14 s.
+- The link was idle at the time: no car, so no capture.
+- With the link off the run still hangs. So it is not the link's capture or socket. It is either
+  the build's base (camera-modes at dfbe11db is newer than 4e9b67c2) or code compiled in.
+- `badas_rx6` (camera-modes d1dec615, no BADAS code, same script) is queued behind other Remix work
+  to tell the two apart.
+
+Until that is settled, treat BADAS under Remix as **untested**.
+
+By design, the Remix path never runs a second world pass (see "Under RTX Remix"). It downsamples the
+main view in first person. Whether the D3D9 back buffer holds anything useful under Remix has not
+been seen yet. `renderer.h` notes that it does not hold the path-traced picture, in which case Remix
+needs a different source (the classic plain renderer side by side, or Remix's own capture).
+
+
+
+### Recommendations
+
+1. **Use BADAS as a second opinion on the brake, not as the brake.** At the shipped 5 % point it
+   catches a quarter of in-game impacts, 1.85 s ahead on average. That is a real gain in reaction
+   time. But it raises a false alert about once a minute in moving traffic, and that is too often for
+   an unconditional full brake. Recommended rule for the core:
+   - full brake when `alert` is set, the drive's own perception agrees (a car or obstacle in the
+     lane within the stopping distance), and the speed is above 2 m/s;
+   - otherwise ease off (cap the speed target) while `risk_smoothed` is at least 0.5.
+
+   The core's `badas_brake_risk=0.75` on its own (brake at smoothed 0.75 or on the alert) gives that
+   one-a-minute false brake.
+2. **Operating point:** keep the shipped **5 %** offset (`--fpr 0.05`).
+   - The 10 % offset adds recall (0.39) for twice the false alerts (2 per minute).
+   - The 20 % offset (0.71 recall, 7.5 false alerts per minute) is only usable as a soft
+     "slow down" cue.
+3. **Trajectory overlay:** draw the selector's mode (`best_mode`); it is the most useful under Auto
+   Drive. Fade it with `mode_prob[best]` and shorten it to about 3 s: past 3-4 s it loses the grid's
+   turns. Scale it with `metres_per_block` (4).
+4. **The capture cost** (about 3.5-4 ms per frame on Wine) is the second sprite pass. It is the main
+   thing to optimise next. One option is a sprite pass that skips the props and figures out of the
+   dashcam's frustum.
+5. **The 5090 (native Windows):** run `server.py` natively with CUDA torch (README). The model step
+   should drop well below Tokyo's CPU-bound 54 ms. The plain renderer's capture path is native D3D9
+   there and was not measured.
+
+
+### Files
+
+- `dll/src/badas_link.h`, `dll/src/badas_link.cpp`: the interface, the capture, the client and the mock.
+- `dll/src/world_view.cpp`: the `BadasDashcamPass` call sites.
+- `package/gta2dx9.ini [auto_drive]`: the settings.
+- `tools/badas_drive/`:
+  - `server.py`: the service and the recorder;
+  - `replay_client.py`: a stand-in renderer and round-trip meter;
+  - `eval_clips.py`: the evaluation;
+  - `requirements.txt` and `README.md`: installation on Linux and Windows.
+- The evaluation drives use `gamerun/keys_badas.sh` and `gamerun/badas_scen.py` on the program host.
+  These sit outside the repository, like the other run scripts.
