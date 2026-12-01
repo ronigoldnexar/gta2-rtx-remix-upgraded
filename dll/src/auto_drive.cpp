@@ -510,6 +510,7 @@ struct Drive {
     double forwardTurnUntil = 0;
     double awaySince = -1;
     float offAtPlan = 0;
+    double pedHoldSince = -1, pedIgnoreUntil = 0;
     int stuckRun = 0;
     double offSince = -1, lastPlan = 0, lastGoalCheck = 0;
     // holds
@@ -722,8 +723,10 @@ float PlanSpeed(double now) {
     limit(StopSpeed(left - 0.6f, 0.0f, g_cfg.decel * 0.8f), "destination");
     // cars and people in the lane ahead
     const float hx = std::sin(d.heading), hy = -std::cos(d.heading);
+    const bool pedsIgnored = now < d.pedIgnoreUntil;
     for (const Other& o : g_others) {
         if (std::fabs(o.z - d.z) > 0.9f) continue;
+        if (o.ped && pedsIgnored) continue;
         const float rx = o.x - d.x, ry = o.y - d.y;
         const float dd = std::hypot(rx, ry);
         if (dd > 12.0f) continue;
@@ -789,6 +792,13 @@ float PlanSpeed(double now) {
             d.yieldSince = -1;
         }
         break;   // only the next junction
+    }
+    // someone standing in the lane for good (a gang member, a crowd): after 8 s creep on at walking pace
+    if (!strcmp(why, "pedestrian")) {
+        if (d.pedHoldSince < 0) d.pedHoldSince = now;
+        if (now - d.pedHoldSince > 8.0 && vt < 0.5f) { vt = 0.5f; why = "pedestrian (creeping)"; }
+    } else if (strcmp(why, "pedestrian (creeping)") != 0) {
+        d.pedHoldSince = -1;
     }
     g_d.hold = why;   // logged once the frame's override is known (SetHold in AutoDriveUpdate)
     return (std::max)(0.0f, vt);
@@ -983,6 +993,8 @@ void AutoDriveUpdate(bool worldLoaded) {
         for (const Other& o : g_others) { const float dd = std::hypot(o.x - g_d.x, o.y - g_d.y); if (dd < nd) { nd = dd; ped = o.ped; } }
         Log("autodrive: hit #%d at %.2f,%.2f v %.2f: damage %d -> %d (nearest %s %.2f blocks, hold '%s')", g_state.hits, g_d.x, g_d.y, g_d.vf,
             g_d.lastDamage, dmg, ped ? "person" : "car", nd, g_d.hold);
+        // hurt while standing for someone in the lane: under attack (a gang shooting at the car): drive on
+        if (!strncmp(g_d.hold, "pedestrian", 10)) { g_d.pedIgnoreUntil = now + 4.0; Log("autodrive: hurt while holding for a person: under attack, driving on"); }
     }
     if (dmg >= 0 && g_d.lastDamage >= 0 && dmg > g_d.lastDamage) g_d.lastHitAt = now;
     if (dmg >= 0) g_d.lastDamage = dmg;

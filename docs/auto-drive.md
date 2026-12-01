@@ -63,6 +63,9 @@ and does nothing.
   badas_brake_risk` (0.75) gives a full brake that overrides the planner (Down while rolling, then Space)
   until a fresh output clears it; every intervention is logged (`autodrive: BADAS brake ON #n ... seq risk
   alert`). With no fresh output for 0.5 s the state says BADAS offline and the rules drive alone.
+- **People in the lane**: a person within 0.62 blocks of the line ahead (or walking into it within 0.8 s)
+  stops the car 0.5 blocks short. One who stays there is crept past at walking pace after 8 s; if the car
+  is hurt while it holds for a person (a gang shooting at it), people are ignored for 4 s and it drives on.
 - **Recovery**: wanting to move (target over 0.3 blocks/s, no BADAS brake) and not 0.4 blocks further in
   3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there.
 - **Off**: J, any arrow, leaving the car, another car, a WASTED/BUSTED beat, or arriving (within 1.2
@@ -99,3 +102,56 @@ one-way stretches and lit junctions), the chain driven by `auto_drive_dest`, thi
 4 s; `AD_EXTRA=badas` (a 2.5 s simulated alert on the second leg), `mapkey` (the last leg set on the open
 map with J at the cursor), `override` (an arrow press 8 s into one more leg). `gamerun/ad_sheet.py <out>`
 makes the contact sheet.
+
+### Measured (1 Dec 2026, L4 host, plain renderer, third person, 1280x720)
+
+Runs `ad_w2`, `ad_wil3`, `ad_wil4`, `ad_ste1`, `ad_ste2`, `ad_ste4`, `ad_bil1`, `ad_bil3`, `ad_bil4` (out/ on
+Tokyo); 36 legs, 3157 blocks (12.6 km) of route, chains of 3 or 6 destinations from the level's test start,
+the game's own traffic, pedestrians and lights. Short < 50 blocks (200 m), medium 50-100, long > 100.
+
+| District | Legs short / medium / long | Arrived | Contacts (damage rises) | Stuck events | Average speed (with stops) | While moving |
+|---|---|---|---|---|---|---|
+| Downtown (wil) | 12: 3 / 5 / 4 | **12** | 1 (scraping a parked car pulling out at the start) | 0 | 25.7 km/h | 39.7 km/h |
+| Residential (ste) | 12: 4 / 5 / 3 | **11** | 4 (3 manoeuvring out of a dead end, 1 in traffic) | 1 | 26.6 km/h | 36.5 km/h |
+| Industrial (bil) | 12: 1 / 4 / 7 | **11** | 6 (5 of them gunfire and a fire bomb on the police car, 1 contact) | 0 | 21.9 km/h | 32.5 km/h |
+| all | 36 | **34 (94 %)** | 11 | 1 | 24.4 km/h | 35.5 km/h |
+
+The two legs that did not arrive, both fixed after: `ad_ste4` leg 0 (a start facing away with a car right
+behind: backing round was refused every 1.1 s for ever; now it turns forward instead, e1092962) and
+`ad_bil4` leg 2 (a gang member stood in the lane shooting at the police car; Auto Drive held for him 30 s
+until the player was WASTED; now a hit while holding for a person drives on, and any person-hold creeps
+on at walking pace after 8 s). Also checked: the BADAS override 4 of 4 (simulated alerts at 1.4-3.5
+blocks/s: standstill within 0.9 blocks and a second, held 2.5 s, then away), the player override 3 of 3
+(`off (the player steered)`), J on the open map 4 of 4 (the waypoint at the cursor, the map closed, the
+drive), red lights (stops before the junction, goes on green: holds of 2.6-14 s), give way (holds of
+0.3-6 s), queues behind cars (up to 38 s in Industrial's traffic).
+
+What the numbers mean: *arrived* = stopped within 1.2 blocks of the route's end (all arrivals ended 0.5-0.8
+blocks from the requested point, except the map-key leg, whose click was 13 blocks from the nearest road:
+the waypoint snaps to the road). *Hits* = contacts that raised the car's damage word (gunfire too: in
+Industrial the police car the scene key handed us was shot and set alight by a gang at the end of a leg).
+*Average speed* counts the time held at red lights and in queues; *moving* only the time over 0.3 blocks/s.
+Red lights cost the most time: the game's one light phase gives each axis 100 of 526 frames of green
+(3.3 s in 17.5 s), so a car that meets a red waits 8-14 s, as the game's own traffic does.
+
+Frames: `out/ad_*/ad_sheet.jpg` (contact sheets, a shot every 4 s) and `game.mp4` on Tokyo; the BADAS
+override was checked with `auto_drive_badas_sim` (3.3-3.5 blocks/s to standstill in under a second, held
+until the alert cleared, then away), the player override with an arrow press (`off (the player steered)`),
+the map key with J on the open map.
+
+### Open issues
+
+- **U-turns**: a destination behind him starts with backing round (1.1 s, the wheel the other way, only with
+  nothing within 2.2 blocks behind) or a forward turn at full lock, which can run over a kerb or a verge.
+  A start a few blocks ahead that goes round the block is preferred when it costs under 30 blocks more.
+- **Mission target** as the destination is implemented (the HUD's place arrow) but was not driven in these
+  tests (no mission was running); a moving target is re-read every 2 s.
+- **Traffic lights** use the game's one global phase and the light zones; the stop line is the zone's
+  edge less 0.4 blocks, which on a few wide junctions stops the car a little inside the crossing's
+  zebra. Pedestrian phase (7) and all-red (8) are treated as red for both axes.
+- **Give way** looks only at moving cars square to his way in; it does not reason about who is on the
+  right, and after 6 s of waiting it creeps on (the gap rule still stops it short of a car in its lane).
+- **Speed**: one cruise speed (55 km/h) everywhere; no speed limits per street (GTA2's map has none).
+- No look behind or to the side while changing lanes (the lane line can step across one cell before a
+  turn); the gap rule only sees what is on the route ahead.
+- The damage word also rises from gunfire and fire, so *hits* over-counts collisions in a gang fight.
