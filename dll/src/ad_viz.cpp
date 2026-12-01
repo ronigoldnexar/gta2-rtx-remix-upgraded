@@ -2107,10 +2107,15 @@ void AdVizDrawHud(IDirect3DDevice9* device, int width, int height) {
                 const C8 violet = {167, 139, 250};
                 TurnArrow(dl, ImVec2(ix + 8 * u, a.y + 42 * u), 15 * u, g_intentTurn, U8(violet), 2.2f * u);
                 Txt(dl, g_f.mid, g_f.midPx, ix + 22 * u, a.y + 41 * u, g_intentTurn < 0 ? "Turn left" : g_intentTurn > 0 ? "Turn right" : "Straight", U8(violet));
-                const bool brake = g_intentSpeed < 0 || g_ad.state == AdState::Braking;
-                const C8 sc = brake ? C8{245, 158, 11} : (g_intentSpeed > 0 ? C8{52, 211, 153} : kLabel);
-                if (g_intentSpeed != 0 || brake) Chevrons2(dl, ix + 6 * u, a.y + 64 * u, 9 * u, !brake, U8(sc));
-                Txt(dl, g_f.small, g_f.smallPx, ix + 16 * u, a.y + 64 * u, brake ? "Braking" : g_intentSpeed > 0 ? "Accelerate" : "Cruise", U8(sc));
+                // What Auto Drive does for BADAS wins over the model's own speed intent: braking for it (red),
+                // easing off under its caution cap (amber); otherwise the best mode's intent.
+                const bool adBrake = g_ad.state == AdState::Braking || g_brakeShown > 0.5f || strcmp(g_ad.hold, "badas") == 0;
+                const bool adCaution = !adBrake && strncmp(g_ad.hold, "badas caution", 13) == 0;
+                const bool brake = adBrake || (!adCaution && g_intentSpeed < 0);
+                const C8 sc = adBrake ? C8{239, 68, 68} : (adCaution || brake) ? C8{245, 158, 11} : (g_intentSpeed > 0 ? C8{52, 211, 153} : kLabel);
+                const char* what = adBrake ? "Braking" : adCaution ? "Easing off" : brake ? "Braking" : g_intentSpeed > 0 ? "Accelerate" : "Cruise";
+                if (g_intentSpeed != 0 || brake || adCaution) Chevrons2(dl, ix + 6 * u, a.y + 64 * u, 9 * u, !(brake || adCaution), U8(sc));
+                Txt(dl, g_f.small, g_f.smallPx, ix + 16 * u, a.y + 64 * u, what, U8(sc));
                 char ac[24];
                 snprintf(ac, sizeof ac, "%+.1f m/s2", g_intentAccel);
                 dl->AddText(g_f.mono, g_f.monoPx, ImVec2(ix + 16 * u, a.y + 74 * u), U8(kLabel), ac);
