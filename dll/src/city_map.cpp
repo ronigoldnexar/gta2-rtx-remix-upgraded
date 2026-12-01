@@ -58,6 +58,8 @@ struct Config {
     float metres = kCityMapMetresPerBlock;   // [citymap] metres_per_block
 };
 Config g_cfg;
+int g_autoDriveKey = 0;           // AUTO-DRIVE: [auto_drive] key when [auto_drive] enabled=1
+bool g_autoDriveRequest = false;  // ... pressed on the open map, not yet taken by auto_drive.cpp
 
 int ParseKey(const char* name) {
     if (!name || !name[0]) return 0;
@@ -85,6 +87,11 @@ void LoadConfig() {
         char m[32] = {};
         GetPrivateProfileStringA("citymap", "metres_per_block", "", m, sizeof m, ini);
         if (m[0] && atof(m) > 0.1) g_cfg.metres = static_cast<float>(atof(m));
+        if (GetPrivateProfileIntA("auto_drive", "enabled", 0, ini) != 0) {
+            char ak[16] = {};
+            GetPrivateProfileStringA("auto_drive", "key", "J", ak, sizeof ak, ini);
+            g_autoDriveKey = ParseKey(ak) ? ParseKey(ak) : 'J';
+        }
     }
     Log("citymap: %s, key 0x%02X, classic disc %d, mini-map route %d, chevrons %d (%.0f%%), %.2f m a block",
         g_cfg.enabled ? "on" : "off", g_cfg.key, g_cfg.classicDisc, g_cfg.minimapRoute, g_cfg.chevrons, g_cfg.chevronAlpha * 100, g_cfg.metres);
@@ -934,6 +941,11 @@ void MapInput(HWND present, int W, int H, float dt) {
     if (rmb && !g_rmb) ClearWaypoint("right click");
     g_rmb = rmb;
     if (KeyEdge(VK_RETURN) || KeyEdge(VK_SPACE)) { float x, y; ToCell(g_cursor, &x, &y); SetWaypoint(x, y); }
+    // AUTO-DRIVE: its key on the open map: the waypoint at the cursor, the map closes, the car drives there
+    if (g_autoDriveKey && KeyEdge(g_autoDriveKey)) {
+        float x, y; ToCell(g_cursor, &x, &y); SetWaypoint(x, y);
+        if (g_route.active) { g_autoDriveRequest = true; Log("citymap: auto drive to the waypoint at %.1f,%.1f", x, y); CloseMap("auto drive"); }
+    }
     if (KeyEdge(VK_DELETE) || KeyEdge(VK_BACK)) ClearWaypoint("delete key");
     if (KeyEdge(VK_HOME)) { g_view.cx = g_me.x; g_view.cy = g_me.y; ClampView(); g_cursor = ToScreen(g_me.x, g_me.y); }
     // zoom: the wheel at the cursor, + / - and Page Up / Down at the cursor too
@@ -1439,6 +1451,14 @@ void CityMapNoteButton(int button, bool down) {
 }
 
 bool CityMapOpen() { return g_open; }
+
+const citymap::Level* CityMapLevel() { return g_cfg.enabled && g_level.Ready() ? &g_level : nullptr; }
+bool CityMapWaypoint(float* x, float* y) {
+    if (!g_route.active || g_route.arrivedAt >= 0) return false;
+    *x = g_route.clickX; *y = g_route.clickY;
+    return true;
+}
+bool CityMapTakeAutoDriveRequest() { const bool r = g_autoDriveRequest; g_autoDriveRequest = false; return r; }
 
 void CityMapUpdate(IDirect3DDevice9* device, int width, int height, HWND presentWindow, bool worldLoaded) {
     LoadConfig();
