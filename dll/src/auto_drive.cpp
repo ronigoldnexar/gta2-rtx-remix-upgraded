@@ -321,6 +321,37 @@ bool BuildRoute(const Level& L, float px, float py, float pz, float heading, con
     Route& r = g_route;
     int start = L.StartNode(px, py, pz, heading, citymap::kCar, r.dist);
     if (start < 0) { float hop = 0; start = L.NearestReaching(px, py, pz, r.dist, &hop); }
+    // A start whose lane runs against his heading means a U-turn on the spot (backing round, blind). If a start a
+    // few blocks ahead of him leads there for not much more (round the block), take that one instead.
+    if (start >= 0) {
+        const std::vector<int> p0 = L.Path(start, r.next);
+        const float hx = std::sin(heading), hy = -std::cos(heading);
+        auto firstDot = [&](const std::vector<int>& p) {
+            const Node& a = L.Nodes()[p[0]];
+            for (size_t k = 1; k < p.size() && k < 6; ++k) {
+                const Node& b = L.Nodes()[p[k]];
+                const float dx = b.x - a.x, dy = b.y - a.y, n = std::hypot(dx, dy);
+                if (n >= 1.5f || k == 5 || k + 1 == p.size()) return n > 0 ? (dx * hx + dy * hy) / n : 1.0f;
+            }
+            return 1.0f;
+        };
+        if (p0.size() > 2 && firstDot(p0) < -0.3f) {
+            int best = -1; float bestCost = r.dist[start] + 30.0f;
+            for (float ahead = 2.0f; ahead <= 6.0f; ahead += 2.0f) {
+                const int s2 = L.StartNode(px + hx * ahead, py + hy * ahead, pz, heading, citymap::kCar, r.dist);
+                if (s2 < 0 || s2 == start) continue;
+                const std::vector<int> p2 = L.Path(s2, r.next);
+                if (p2.size() < 2 || firstDot(p2) < 0.3f) continue;
+                const Node& n2 = L.Nodes()[s2];
+                const float c = r.dist[s2] + std::hypot(n2.x + 0.5f - px, n2.y + 0.5f - py);
+                if (c < bestCost) { bestCost = c; best = s2; }
+            }
+            if (best >= 0) {
+                Log("autodrive: the nearest start runs against him (cost %.0f): round the block instead (cost %.0f)", r.dist[start], bestCost);
+                start = best;
+            }
+        }
+    }
     if (start < 0) { r.valid = false; Log("autodrive: no route from %.1f,%.1f (%s)", px, py, why); return false; }
     const std::vector<int> path = L.Path(start, r.next);
     std::vector<float> lx, ly, lz;
@@ -475,11 +506,16 @@ struct Drive {
     double anchorT = 0;
     double reverseUntil = 0;
     int reverseSteer = 0;
+    bool reverseBlocked = false;
+    double awaySince = -1;
+    float offAtPlan = 0;
     int stuckRun = 0;
     double offSince = -1, lastPlan = 0, lastGoalCheck = 0;
     // holds
     const char* hold = "";
     const char* lastHold = "";
+    const char* pendingHold = "";
+    double pendingSince = 0;
     double holdSince = 0;
     double yieldSince = -1, yieldIgnoreUntil = 0;
     int yieldGateIdx = -1;
@@ -575,14 +611,25 @@ bool PlanFromHere(const char* why) {
         L->CostTo(goal, citymap::kCar, &r.dist, &r.next);
     }
     const bool ok = BuildRoute(*L, g_d.x, g_d.y, g_d.z, g_d.heading, why);
-    if (ok) { ++g_state.replans; ++g_state.serial; TrackRoute(g_d.x, g_d.y, g_d.z); }
+    if (ok) { ++g_state.replans; ++g_state.serial; TrackRoute(g_d.x, g_d.y, g_d.z); g_d.offAtPlan = r.off; }
     g_d.lastPlan = Now();
     return ok;
 }
 
+double g_atWheelSince = -1;     // since when he has sat at the wheel of this car (an entry is still going on before)
+const void* g_atWheelCar = nullptr;
+const char* g_pendingVia = nullptr;   // a start asked for while he was still getting in
+double g_pendingAt = 0;
+
 void Engage(const char* via) {
     const PlayerState& p = ViewPlayer();
     if (!p.valid || !p.inVehicle || !p.vehicle || p.train) { Log("autodrive: not engaged (%s): not at the wheel of a car", via); return; }
+    if (g_atWheelSince < 0 || Now() - g_atWheelSince < 1.5) {   // the door is still busy: start once he is seated
+        if (!g_pendingVia) Log("autodrive: start (%s) waits until he is seated", via);
+        g_pendingVia = via; g_pendingAt = Now();
+        return;
+    }
+    g_pendingVia = nullptr;
     if (!CityMapLevel()) { Log("autodrive: not engaged (%s): no road graph ([citymap] enabled=0, or the level is not ready)", via); return; }
     float dx = 0, dy = 0;
     const char* src = nullptr;
@@ -639,14 +686,17 @@ void Sense(const PlayerState& p, double now, float dt) {
     (void)dt;
 }
 
+// The hold as logged: a change is written once it has lasted 0.3 s (two limits trading places frame by frame
+// at a queue under a light would otherwise fill the log).
 void SetHold(const char* why, double now) {
-    if (strcmp(why, g_d.lastHold) != 0) {
-        if (why[0] || g_d.lastHold[0]) Log("autodrive: hold %s -> %s at %.1f,%.1f (%.2f blocks/s, %.1f s)", g_d.lastHold[0] ? g_d.lastHold : "none",
-                                           why[0] ? why : "none", g_d.x, g_d.y, g_d.vf, now - g_d.holdSince);
-        g_d.lastHold = why;
-        g_d.holdSince = now;
-    }
     g_d.hold = why;
+    if (strcmp(why, g_d.pendingHold) != 0) { g_d.pendingHold = why; g_d.pendingSince = now; }
+    if (strcmp(why, g_d.lastHold) != 0 && now - g_d.pendingSince >= 0.3) {
+        Log("autodrive: hold %s -> %s at %.1f,%.1f (%.2f blocks/s, %.1f s)", g_d.lastHold[0] ? g_d.lastHold : "none", why[0] ? why : "none", g_d.x,
+            g_d.y, g_d.vf, g_d.pendingSince - g_d.holdSince);
+        g_d.lastHold = why;
+        g_d.holdSince = g_d.pendingSince;
+    }
 }
 
 // The speed plan: the lowest of every limit, and what set it.
@@ -679,7 +729,13 @@ float PlanSpeed(double now) {
         if (rx * hx + ry * hy < -0.3f && dd > 0.9f) continue;   // behind him
         float so, off;
         if (!Project(r, o.x, o.y, r.s - 0.2f, r.s + 12.0f, &so, &off)) continue;
+        if (o.ped && dd < 0.55f) continue;   // at his own car: himself at the door, or someone getting out
         const float halfWidth = o.ped ? 0.62f : 0.68f;
+        if (o.ped && off > halfWidth && o.speed > 0.3f) {
+            // a person walking towards the lane: where he will be in 0.8 s counts too (stepping off the kerb)
+            float s2, off2;
+            if (Project(r, o.x + o.vx * 0.8f, o.y + o.vy * 0.8f, r.s - 0.2f, r.s + 12.0f, &s2, &off2) && off2 < off && off2 <= halfWidth) { so = s2; off = off2; }
+        }
         if (off > halfWidth || so < r.s - 0.2f) continue;
         // the route's direction there, for the other's speed along it
         float ax, ay, bx, by;
@@ -757,6 +813,18 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
         Log("autodrive: facing %.0f deg off the route at %.1f,%.1f: backing round", alpha * 180 / kPi, d.x, d.y);
     }
     if (now < d.reverseUntil) {
+        // nothing close behind (cars, people): else wait for it to clear (the stuck timer keeps counting)
+        const float hx = std::sin(d.heading), hy = -std::cos(d.heading);
+        for (const Other& o : g_others) {
+            if (std::fabs(o.z - d.z) > 0.9f) continue;
+            const float rx = o.x - d.x, ry = o.y - d.y, along = rx * hx + ry * hy, lat = std::fabs(-rx * hy + ry * hx);
+            if (along < -0.3f && along > -2.2f && lat < 0.9f) {
+                if (!d.reverseBlocked) Log("autodrive: something behind at %.1f,%.1f: not backing up", o.x, o.y);
+                d.reverseBlocked = true;
+                return d.vf < -0.3f ? kUp : kSpace;
+            }
+        }
+        d.reverseBlocked = false;
         keys |= kDown;
         keys |= d.reverseSteer < 0 ? kLeft : kRight;
         return keys;
@@ -865,6 +933,11 @@ void AutoDriveUpdate(bool worldLoaded) {
     PollDevtools();
     const PlayerState& p = ViewPlayer();
     const bool atWheel = worldLoaded && p.valid && p.inVehicle && p.vehicle && !p.train;
+    if (!atWheel || p.vehicle != g_atWheelCar) { g_atWheelSince = atWheel ? now : -1; g_atWheelCar = atWheel ? p.vehicle : nullptr; }
+    if (g_pendingVia && !g_d.active) {
+        if (now - g_pendingAt > 8.0) { Log("autodrive: start (%s) dropped: he never sat at the wheel", g_pendingVia); g_pendingVia = nullptr; g_devDestSet = false; }
+        else if (atWheel && now - g_atWheelSince >= 1.5) Engage(g_pendingVia);
+    }
 
     // the toggle: the key (not while the map is open: there it sets the waypoint and starts, city_map.cpp), devtools
     const bool mapRequest = CityMapTakeAutoDriveRequest();
@@ -879,7 +952,13 @@ void AutoDriveUpdate(bool worldLoaded) {
         if (g_d.keys) Release();
         return;
     }
-    if (!atWheel) { Disengage(p.valid && !p.inVehicle ? "he left the car" : "not at the wheel"); return; }
+    if (!atWheel) {   // a frame or two without him (the player search, a door) is not leaving
+        if (g_d.awaySince < 0) g_d.awaySince = now;
+        if (now - g_d.awaySince > 0.6) { Disengage(p.valid && !p.inVehicle ? "he left the car" : "not at the wheel"); return; }
+        ViewSetAutoDriveKeys(true, 0); g_d.keys = 0;
+        return;
+    }
+    g_d.awaySince = -1;
     if (p.vehicle != g_d.car) { Disengage("a different car"); return; }
     if (BeatActive()) { Disengage("wasted or busted"); return; }
     if (CityMapOpen()) { ViewSetAutoDriveKeys(true, 0); g_d.keys = 0; return; }   // the map holds every key anyway
@@ -908,8 +987,10 @@ void AutoDriveUpdate(bool worldLoaded) {
     if (!r.valid && now - g_d.lastPlan > 1.0) PlanFromHere("no route");
     if (!r.valid) { ViewSetAutoDriveKeys(true, kSpace); g_d.keys = kSpace; return; }
     TrackRoute(g_d.x, g_d.y, g_d.z);
+    g_d.offAtPlan = (std::min)(g_d.offAtPlan, r.off);
     // off the line for a second: a new route from here
-    if (r.off > 2.2f) {
+    // (a route that starts a few blocks away, he off the network at a dead end or a yard: only if he gets further off)
+    if (r.off > (std::max)(2.2f, g_d.offAtPlan + 1.0f)) {
         if (g_d.offSince < 0) g_d.offSince = now;
         if (now - g_d.offSince > 1.0 && now - g_d.lastPlan > 1.0) {
             char why[48]; snprintf(why, sizeof why, "off the route by %.1f", r.off);
