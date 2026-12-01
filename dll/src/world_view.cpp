@@ -2316,6 +2316,42 @@ void WorldView::UpdateCamera() {
             } GTA2_EXCEPT { weapon = -1; ammo = 0; }
             SetPlayerWeapon(weapon, ammo);
             g_playerAmmoLogged = ammo;
+            // FIX-FP-ARMS-4c (QA r80): [devtools] give_weapons=1 fills the player's gun slots with ammunition so QA can
+            // cycle every weapon with the game's own key (Z): the inventory (ped+0x15C) keeps one weapon object per slot
+            // (+0x718, 28 of them, objects for slots 0..14 always present: gta2.exe FUN_004A53D0 walks them without a null
+            // test), its ammunition the int16 at +0, which is all a pickup raises. Slots: 0 pistol, 1 machine gun, 2 rocket
+            // launcher, 3 electro gun, 4 molotov, 5 grenade, 6 shotgun, 8 flamethrower, 9 silenced MG, 10 dual pistols (the
+            // slot the game's own cycle skips while its ammunition is 0). give_weapon_select=<slot> (>= 0) also makes that
+            // slot the selected one (the int16 at +0x788; the game draws the weapon from it on the next draw), once per
+            // change. Read about once a second; 0 (default): nothing touched.
+            {
+                static uint32_t giveNow = 0;
+                static int giveSel = -2;
+                if (CarBodiesDevIni()[0] && (giveNow++ % 45u) == 0 &&
+                    GetPrivateProfileIntA("devtools", "give_weapons", 0, CarBodiesDevIni()) != 0) {
+                    const int sel = static_cast<int>(GetPrivateProfileIntA("devtools", "give_weapon_select", -1, CarBodiesDevIni()));
+                    const int fill = (std::max)(1, (std::min)(9999, static_cast<int>(GetPrivateProfileIntA("devtools", "give_weapon_ammo", 99, CarBodiesDevIni()))));
+                    GTA2_TRY {
+                        uint8_t* inv = *reinterpret_cast<uint8_t**>(const_cast<uint8_t*>(static_cast<const uint8_t*>(player.ped)) + game::kPedWeaponInventory);
+                        if (game::PlausiblePointer(inv)) {
+                            static const int kGiven[10] = {0, 1, 2, 3, 4, 5, 6, 8, 9, 10};
+                            int given = 0;
+                            for (int slot : kGiven) {
+                                uint8_t* wobj = *reinterpret_cast<uint8_t**>(inv + game::kInventorySlots + 4 * slot);
+                                if (!game::PlausiblePointer(wobj)) continue;
+                                int16_t* a = reinterpret_cast<int16_t*>(wobj + game::kWeaponAmmo);
+                                if (*a >= 0 && *a < fill) { *a = static_cast<int16_t>(fill); ++given; }
+                            }
+                            if (sel >= 0 && sel < 11 && sel != giveSel) {
+                                *reinterpret_cast<int16_t*>(inv + game::kInventorySelected) = static_cast<int16_t>(sel);
+                                giveSel = sel;
+                                Log("devtools: give_weapon_select slot %d", sel);
+                            }
+                            if (given) Log("devtools: give_weapons filled %d slots to %d rounds", given, fill);
+                        }
+                    } GTA2_EXCEPT {}
+                }
+            }
         } else if (!player.valid) {
             SetPlayerWeapon(-1, 0);
         }

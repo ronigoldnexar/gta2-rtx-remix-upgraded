@@ -2079,6 +2079,8 @@ IDirect3DTexture9* BakedLift(IDirect3DDevice9* device, const std::string& file, 
     static std::map<Key, BakeEntry> s_lift;
     static IDirect3DDevice9* s_device = nullptr;
     if (s_device != device) { for (auto& b : s_lift) if (b.second.tex) b.second.tex->Release(); s_lift.clear(); s_device = device; }
+    // the rocket launcher's tube interior (its gunmetal texture) sits in the tube's own shadow: lifted further
+    if (file == "weapon_rocket_launcher_1.tga") gamma *= 1.7f;
     Key key{file, static_cast<int>(std::lround(gamma * 64.0f))};   // (the floor, x64)
     auto it = s_lift.find(key);
     if (it != s_lift.end()) return it->second.tex;
