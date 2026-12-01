@@ -615,7 +615,7 @@ PASS, 0 of 144 tiles). In the classic view with Auto Drive on, only a one-line A
 
 | Element | Source |
 |---|---|
-| **The band**: about the car's width, flat and solid (85 %), crisp-edged, lying on the asphalt from under the car. No glow and no tube. It follows the road's height (`VehicleFxGroundAt`, with the ceiling chained along) and its curves, narrows slightly with distance, and fades only over its last 5 blocks. It is the BADAS best mode, eased from the last 8 Hz output over 0.25 s, then the Auto Drive route from where the prediction ends, up to 36 blocks. On an alert, or while Auto Drive brakes for BADAS, it shortens to the stopping point (v²/2a + 0.8 block). Standing still, it is a dim stub. | `traj[best_mode]`: ego metres, placed from the car's pose at `t_game` and divided by `metres_per_block` from the output itself. Then `AutoDriveRoute`. |
+| **The band**: about 1.1x the car's width, from just behind the rear bumper, flat and solid (85 %), crisp-edged, lying on the asphalt from under the car. No glow and no tube. It follows the road's height (`VehicleFxGroundAt`, with the ceiling chained along) and its curves, narrows slightly with distance, and fades only over its last 5 blocks. It is the BADAS best mode, eased from the last 8 Hz output over 0.25 s, then the Auto Drive route from where the prediction ends, up to 36 blocks. On an alert, or while Auto Drive brakes for BADAS, it shortens to the stopping point (v²/2a + 0.8 block). Standing still, it is a dim stub. | `traj[best_mode]`: ego metres, placed from the car's pose at `t_game` and divided by `metres_per_block` from the output itself. Then `AutoDriveRoute`. |
 | **Turn chevron**: a dark arrow lying on the band where it turns more than 35 degrees within 60 m | the band's own curvature |
 | **Other five modes**: very thin, faint mint lines, alpha by `mode_prob`, only while the risk is low or medium | `traj[m]`, `mode_prob[m]` |
 | **Past path**: a thin violet line over the last ~3 s | the car's pose history |
@@ -654,8 +654,8 @@ monospace face for the footer.
 `viz_camera=2` (the default) is the **Auto Drive view**. It replaces the chase camera in third person at the wheel
 while Auto Drive is on, eased over it in 0.45 s:
 
-- about 3.5 blocks (~14 m) behind and a little to the right, and 2.3 blocks (~9 m) up;
-- looking at a point 2.2 blocks ahead on the road (pitch ~22 degrees), field of view 60 degrees;
+- about 2.1 blocks (~8.5 m) behind and a little to the right, and 1.4 blocks (~5.5 m) up;
+- looking at a point 2 blocks ahead on the road (pitch ~19 degrees), field of view 55 degrees;
 - the car in the lower middle third, the band running ahead of it;
 - the car's heading followed with a 0.55 s lag, so turns swing gently.
 

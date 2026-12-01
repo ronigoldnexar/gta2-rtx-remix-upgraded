@@ -121,6 +121,7 @@ struct Config {
                               // road materials' relief swallowed strips 0.025 block up: only their light showed)
     int remixState = 2;       // viz_remix_state (dev): the instance's draw state: 0 none (renders only its light), 1 the
                               // wet layer's opaque probe-board state (texture alpha), 2 the same with the alpha from the factor
+    int forceRisk = -1;       // viz_force_risk (dev): the shown risk held at this percent (colour checks); -1 off
     bool remixTest = false;   // viz_remix_test (dev): a standing 1.6 x 1.5 block emissive panel 4 blocks ahead of the car
     bool remixTex = true;     // viz_remix_tex (dev): the materials carry a white albedo texture and the draw call's alpha state
     bool remixMesh = true;    // viz_remix_mesh (dev): 1 one still mesh per layer; 0 an instance per segment (smeared by RR)
@@ -159,6 +160,7 @@ void ReadConfig() {
         c.remixMesh = I("viz_remix_mesh", 1) != 0;
         c.remixTex = I("viz_remix_tex", 1) != 0;
         c.remixTest = I("viz_remix_test", 0) != 0;
+        c.forceRisk = I("viz_force_risk", -1);
         c.remixState = (std::max)(0, (std::min)(2, I("viz_remix_state", 2)));
         c.remixLift = (std::max)(0, (std::min)(500, I("viz_remix_lift_milli", 80))) / 1000.0f;
         c.screenFallback = I("viz_screen", 0) != 0;
@@ -562,7 +564,7 @@ void ReadInputs() {
 struct Rgb { float r, g, b; };
 // The BADAS palette: the future trajectory in mint (#2EE6B0), shifting to amber (#F59E0B) and red (#EF4444) with
 // the smoothed risk (red from the 0.75 alert); the past path violet (#8B5CF6), the speed cyan (#22D3EE).
-constexpr Rgb kMint = {0.180f, 0.902f, 0.690f}, kMintDeep = {0.098f, 0.827f, 0.635f}, kAmber = {0.961f, 0.620f, 0.043f},
+constexpr Rgb kMint = {0.180f, 0.902f, 0.690f}, kMintDeep = {0.122f, 0.847f, 0.643f} /* #1FD8A4 */, kAmber = {0.961f, 0.620f, 0.043f},
               kRed = {0.937f, 0.267f, 0.267f}, kViolet = {0.545f, 0.361f, 0.965f}, kCyanUi = {0.133f, 0.827f, 0.933f};
 Rgb RiskColour(float r) {
     static const float kAt[4] = {0.0f, 0.35f, 0.60f, 0.75f};
@@ -785,7 +787,7 @@ void BuildShapes(float dt) {
     Shapes& S = g_shapes;
     S = Shapes();
     S.colour = RiskColour((std::max)(g_riskShown, 0.9f * g_brakeShown));   // Auto Drive braking for BADAS reads red too
-    S.ribbonHalf = (std::max)(0.17f, (std::min)(0.40f, g_pose.halfW * 0.95f));
+    S.ribbonHalf = (std::max)(0.19f, (std::min)(0.46f, g_pose.halfW * 1.12f));   // a little wider than the car
     const float mpb = g_cur.valid ? g_cur.mpb : kCityMapMetresPerBlock;
     std::vector<float> xs, zs;
     if (g_cfg.ribbon) {
@@ -803,7 +805,7 @@ void BuildShapes(float dt) {
         const float stop = v * v / (2.0f * 2.6f) + 0.8f;
         const float hot = (std::max)(g_alertShown, g_brakeShown);
         const float maxLen = Lerp(36.0f, (std::max)(2.2f, stop), hot);   // at least a car length past the nose: the red reads
-        BuildPath(xs, zs, -g_pose.halfL * 0.7f, 0.15f, maxLen + g_pose.halfL * 0.7f, 0.02f, &S.ribbon);
+        BuildPath(xs, zs, -g_pose.halfL - 0.08f, 0.15f, maxLen + g_pose.halfL, 0.02f, &S.ribbon);   // from just behind the rear bumper
         S.trajLen = predLen;
         if (S.ribbon.empty() || S.ribbon.back().s < 1.6f) {
             std::vector<float> sx = {g_pose.x - g_pose.nx, g_pose.x + g_pose.nx * 4.0f}, sz = {g_pose.z - g_pose.nz, g_pose.z + g_pose.nz * 4.0f};
@@ -953,11 +955,11 @@ void Flush(IDirect3DDevice9* d) {
 
 // The band is solid to its last five blocks, then fades out; it fades in under the car's tail.
 float RibbonFade(const PathPt& p, float len) {
-    return Smooth(p.s / 0.4f) * (1.0f - Smooth((p.s - (len - 5.0f)) / 5.0f));
+    return Smooth(p.s / 0.15f) * (1.0f - Smooth((p.s - (len - 5.0f)) / 5.0f));
 }
 
 // The band's half width at s: the car's, narrowing a little toward the far end.
-float BandHalf(const Shapes& S, float s, float len) { return S.ribbonHalf * (1.0f - 0.18f * Clamp01(s / (len > 0.01f ? len : 1.0f))); }
+float BandHalf(const Shapes& S, float s, float len) { return S.ribbonHalf * (1.0f - 0.10f * Clamp01(s / (len > 0.01f ? len : 1.0f))); }
 
 // A turn chevron lying on the band at p (a "V" pointing into the turn's side and forward).
 template <class Fn>
@@ -1137,6 +1139,38 @@ const wchar_t* WhiteTexture() {
     return ok ? g_whitePath.c_str() : nullptr;
 }
 
+// A small texture of one colour (sRGB bytes): the material's albedo. With an albedo texture Remix takes the colour
+// from the texture, not from albedoConstant: the white one made every strip a white paint lit by the street lamps
+// (adviz_rr5, rr7: near-white whatever the risk). Each palette colour has its own (adviz_<rrggbb>.dds).
+std::map<uint32_t, std::wstring> g_colourTex;
+const wchar_t* ColourTexture(Rgb c) {
+    auto b = [](float v) { return static_cast<uint32_t>(Clamp01(v) * 255.0f + 0.5f); };
+    const uint32_t key = (b(c.r) << 16) | (b(c.g) << 8) | b(c.b);
+    auto it = g_colourTex.find(key);
+    if (it != g_colourTex.end()) return it->second.empty() ? nullptr : it->second.c_str();
+    std::wstring& path = g_colourTex[key];
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L"\\/")) + L"\\gta2dx9_cache";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    wchar_t name[48];
+    swprintf(name, 48, L"\\adviz_%06x.dds", key);
+    const std::wstring p = dir + name;
+    const int n = 4;
+    uint32_t header[32] = {};
+    header[0] = 0x20534444; header[1] = 124; header[2] = 0x100F; header[3] = n; header[4] = n; header[5] = n * 4;
+    header[19] = 32; header[20] = 0x41; header[22] = 32;
+    header[23] = 0x00FF0000; header[24] = 0x0000FF00; header[25] = 0x000000FF; header[26] = 0xFF000000; header[27] = 0x1000;
+    std::vector<uint32_t> px(static_cast<size_t>(n) * n, 0xFF000000u | key);
+    FILE* f = _wfopen(p.c_str(), L"wb");
+    if (!f) return nullptr;
+    const bool ok = fwrite(header, 4, 32, f) == 32 && fwrite(px.data(), 4, px.size(), f) == px.size();
+    fclose(f);
+    if (ok) path = p;
+    return ok ? path.c_str() : nullptr;
+}
+
 RemixPiece* Piece(int pal, int level) {
     static int texWas = -1;
     if (texWas != (g_cfg.remixTex ? 1 : 0)) { texWas = g_cfg.remixTex ? 1 : 0; g_rx.clear(); ClearRemixLayers(); }
@@ -1155,7 +1189,7 @@ RemixPiece* Piece(int pal, int level) {
     op.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
     // a matte paint of the colour (the band reads as a saturated stripe on the road, lit by the scene) with a low
     // emission on top: brighter emission washed the strips to white (adviz_rr1, rr3)
-    const float alb = pal < kPalPale ? 0.45f : (pal < kPalRoute ? 0.10f : 0.5f);   // the faint lines stay dark paint
+    const float alb = pal < kPalPale ? 0.85f : (pal < kPalRoute ? 0.15f : 0.75f);   // strongly saturated paint   // the faint lines stay dark paint
     op.albedoConstant = {c.r * alb, c.g * alb, c.b * alb};
     op.opacityConstant = 1.0f;
     op.roughnessConstant = 0.9f;
@@ -1164,8 +1198,12 @@ RemixPiece* Piece(int pal, int level) {
     remixapi_MaterialInfo info = {};
     info.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
     info.pNext = &op;
-    info.hash = 0x4144564900000000ull ^ (static_cast<uint64_t>(g_rxPct) << 20) ^ static_cast<uint64_t>(key) ^ (g_cfg.remixTex ? 0x80000000ull : 0);
-    if (g_cfg.remixTex) info.albedoTexture = WhiteTexture();
+    info.hash = 0x4144564A00000000ull ^ (static_cast<uint64_t>(g_rxPct) << 20) ^ static_cast<uint64_t>(key) ^ (g_cfg.remixTex ? 0x80000000ull : 0);
+    if (g_cfg.remixTex) {
+        const wchar_t* t = ColourTexture(Rgb{c.r * alb / 0.85f > 1.0f ? 1.0f : c.r * alb / 0.85f, c.g * alb / 0.85f > 1.0f ? 1.0f : c.g * alb / 0.85f,
+                                             c.b * alb / 0.85f > 1.0f ? 1.0f : c.b * alb / 0.85f});
+        info.albedoTexture = t ? t : WhiteTexture();
+    }
     info.emissiveColorConstant = {c.r, c.g, c.b};
     info.emissiveIntensity = kI[level] * g_rxPct / 100.0f;
     info.filterMode = 1; info.wrapModeU = 2; info.wrapModeV = 2;
@@ -1526,6 +1564,7 @@ void Tick(int frame) {
     if (g_blend < 1.0f) g_blend = (std::min)(1.0f, g_blend + dt / 0.25f);
     const float riskWant = g_badasOnline ? g_cur.riskS : 0.0f;
     g_riskShown += (riskWant - g_riskShown) * (1.0f - std::exp(-dt / 0.35f));
+    if (g_cfg.forceRisk >= 0) g_riskShown = Clamp01(g_cfg.forceRisk / 100.0f);
     g_alertShown += ((g_badasOnline && g_cur.alert ? 1.0f : 0.0f) - g_alertShown) * (1.0f - std::exp(-dt / 0.2f));
     g_brakeShown += ((g_ad.state == AdState::Braking ? 1.0f : 0.0f) - g_brakeShown) * (1.0f - std::exp(-dt / 0.15f));
     if (!g_active) { g_tripStart = -1.0f; g_shapes = Shapes(); g_haz.valid = false; g_haz.weight = 0.0f; ClearRemixLayers(); return; }
@@ -1598,7 +1637,7 @@ void MakeFontTexture() {
 void BuildFonts(int height) {
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
-    g_u = static_cast<float>(height) / 720.0f;
+    g_u = 1.4f * static_cast<float>(height) / 720.0f;   // owner review: everything ~1.4-1.5x
     ImFontConfig cfg;
     cfg.FontDataOwnedByAtlas = false;
     cfg.OversampleH = 2;
@@ -1609,7 +1648,7 @@ void BuildFonts(int height) {
     };
     // A clean, light sans for the numerals and text (the HUD's Barlow, its lighter cuts), small letter-spaced
     // capitals for labels, and a monospace face for the build / credit line.
-    g_f.numPx = std::round(60 * g_u); g_f.bigPx = std::round(30 * g_u); g_f.midPx = std::round(19 * g_u); g_f.labelPx = std::round(14 * g_u);
+    g_f.numPx = std::round(52 * g_u); g_f.bigPx = std::round(30 * g_u); g_f.midPx = std::round(19 * g_u); g_f.labelPx = std::round(14 * g_u);
     g_f.smallPx = std::round(12 * g_u); g_f.capsPx = std::round(9.5f * g_u); g_f.monoPx = std::round(10 * g_u);
     g_f.num = add(kHudFontText, sizeof kHudFontText, g_f.numPx);
     g_f.big = add(kHudFontText, sizeof kHudFontText, g_f.bigPx);
@@ -1807,9 +1846,9 @@ ShotPose ShotOf(int s) {
         case 4: return {kPi + g_orbit, 4.6f, 3.4f, 0.6f, 0.0f, 50.0f};   // high orbit (az from the nose; pi is behind)
         case 5: return {kPi * 0.42f, 2.9f, 0.55f, 0.9f, 0.18f, 52.0f};  // side tracking, a little ahead of the right door
         case 6: return {kPi * 0.08f, 3.7f, 0.75f, -0.2f, 0.15f, 46.0f}; // front, looking back at the car
-        // the Auto Drive view: about 14 m back, a little to the right, and 9 m up (4 m a block), pitched down ~22 degrees, wide, the car in
+        // the Auto Drive view: about 8.5 m back, a little to the right, and 5.5 m up (4 m a block), pitched down ~19 degrees, wide, the car in
         // the lower middle third and the band running ahead of it
-        default: return {kPi - 0.15f, 3.5f, 2.3f, 2.2f, 0.0f, 60.0f};
+        default: return {kPi - 0.12f, 2.1f, 1.4f, 2.0f, 0.0f, 55.0f};
     }
 }
 
@@ -2012,7 +2051,7 @@ void AdVizDrawHud(IDirect3DDevice9* device, int width, int height) {
 
         // Bottom right of centre: the trip card.
         {
-            const float cx0 = W * 0.565f, cx1 = W * 0.80f, cy1 = H - 22 * u, cy0 = cy1 - 96 * u;
+            const float cx0 = W * 0.545f, cx1 = W * 0.835f, cy1 = H - 22 * u, cy0 = cy1 - 96 * u;
             dl->AddRectFilled(ImVec2(cx0, cy0), ImVec2(cx1, cy1), UiCol(0, 0, 0, 0.52f), 14 * u);
             const float px = cx0 + 14 * u, pr = cx1 - 14 * u;
             const float eta = g_ad.etaSeconds >= 0.0f ? g_ad.etaSeconds : -1.0f;
@@ -2179,8 +2218,7 @@ bool AdVizCamera(const PlayerState& player, gta2::Camera* camera, float dt) {
     auto ok = [&](float kk, float hh) {
         const float dd = dist * kk;
         const float ex = pivot.x + ox * dd, ey = g_pose.y + hgt * hh, ez = pivot.z + oz * dd;
-        return !ViewLineWalled(pivot.x, pivot.y, pivot.z, ex, ey, ez) && !ViewPointWalled(ex, ey, ez) && !EyeInCar(ex, ey, ez) &&
-               !ViewLineBlocked(pivot.x, pivot.y + 0.2f, pivot.z, ex, ey, ez);
+        return !ViewLineWalled(pivot.x, pivot.y + 0.2f, pivot.z, ex, ey, ez) && !ViewPointWalled(ex, ey, ez) && !EyeInCar(ex, ey, ez);
     };
     static const float kH[4] = {1.0f, 0.8f, 0.6f, 0.45f};
     for (int j = 0; j < 4 && !clear; ++j) if (ok(1.0f, kH[j])) { clear = true; hk = kH[j]; }
