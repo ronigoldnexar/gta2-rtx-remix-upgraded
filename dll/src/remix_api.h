@@ -75,6 +75,7 @@ float RemixCutDistancePushed();
 bool RemixSetGameValue(const char* key, const char* value);
 bool RemixGetGameValue(const char* key, char* out, unsigned outSize);
 bool RemixHasGameValues();
+void RemixStressTick();   // HANG-3 repro, see remix_api.cpp
 
 // How many light samples Remix's direct lighting (RTXDI) takes per pixel: candidate
 // lights drawn, spatial neighbours reused where the picture is steady, and where

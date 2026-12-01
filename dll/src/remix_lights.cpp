@@ -2007,6 +2007,7 @@ void LightsReconcile() {
 }
 
 void LightsDraw() {
+    RemixStressTick();
     const remixapi_Interface* api = RemixApi();
     if (!api || !g_settings.enabled) {
         g_stats.drawnLastFrame = 0;
