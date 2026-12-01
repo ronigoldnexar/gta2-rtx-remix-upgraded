@@ -3785,6 +3785,20 @@ bool CarBodiesGround(const void* object, float* y) {
     return false;
 }
 
+// AUTO-DRIVE / BADAS: the dashcam's secondary pass draws with the main pass's frame number (the caches are hit, nothing
+// ages twice) and leaves this frame's footprints as the main pass made them.
+namespace { size_t g_passFeetN = 0; uint32_t g_passFeetFrame = 0; bool g_passFeet = false; }
+void CarBodiesSecondaryPass(bool begin) {
+    if (begin) {
+        g_passFeetN = g_feetCur.size();
+        g_passFeetFrame = g_feetFrame;
+        g_passFeet = true;
+    } else if (g_passFeet) {
+        if (g_feetFrame == g_passFeetFrame && g_feetCur.size() > g_passFeetN) g_feetCur.resize(g_passFeetN);
+        g_passFeet = false;
+    }
+}
+
 int CarBodiesFootprints(CarFootprint* out, int max) {
     int n = 0;
     for (const CarFoot& f : g_feetCur) {
@@ -6589,7 +6603,7 @@ void CarBodiesDraw(IDirect3DDevice9* device, const std::vector<CarBodyUse>& cars
                 }
             }
             CarCoatSetWeight(0.0f);
-            if (glassCut) { CarPartTimer partTimer(kPartGlassInside); CarGlassDrawInterior(device, *model, Mul(fit, posed), g_lampDark); }
+            if (glassCut && !g_passFeet) { CarPartTimer partTimer(kPartGlassInside); CarGlassDrawInterior(device, *model, Mul(fit, posed), g_lampDark); }   // (not in the BADAS dashcam pass: 128 px)
             CarGlassEndCut();
             g_carStats[2] += CarNowMs() - tm;
             g_carStats[6] += 1;
@@ -6599,6 +6613,7 @@ void CarBodiesDraw(IDirect3DDevice9* device, const std::vector<CarBodyUse>& cars
             if (carMaterialSet) device->SetMaterial(&material);
             device->SetFVF(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1);
             const double tLamps = CarNowMs();
+            if (!g_passFeet || g_lampDark)   // the BADAS dashcam pass: lamps only when they are lit
             DrawLamps(device, use, posed, b->bodyLength, b->bodyWidth, model->Height() * sy, frame, WreckModelNumber(modelNumber), feel.on ? &feel : nullptr,
                       model, &fit);
             g_carParts[kPartLamps] += CarNowMs() - tLamps;

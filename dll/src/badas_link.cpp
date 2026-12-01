@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -77,7 +78,7 @@ constexpr uint32_t kMagicFrame = 0x31464442u;    // "BDF1"
 constexpr uint32_t kMagicOutput = 0x314F4442u;   // "BDO1"
 constexpr uint32_t kFlagInVehicle = 1u, kFlagCut = 2u, kFlagRemix = 4u, kFlagMainView = 8u;
 
-constexpr int kBig = 256, kSmall = 128, kSlots = 3;
+constexpr int kBig = 256, kSmall = 128, kSlots = 8;
 constexpr double kGameFps = 30.0, kRate = 8.0;
 
 // ------------------------------------------------------------------ settings
@@ -91,8 +92,15 @@ struct Settings {
     float camHeightM = 1.40f;       // above the car's ground, metres (BADAS's dashcams: 1.3-1.5 m)
     float camAhead = 0.03f;         // ahead of the drawn body's nose, blocks (outside the player's own car)
     float camPitchDeg = -3.0f;
-    float hfovDeg = 75.0f;          // BADAS's dashcams: 1920x1080, 75 degrees across, squashed to a square
+    float hfovDeg = 90.0f;          // across, squashed to a square (in-game eval: 90 beat 75 on recall and false alarms)
+    int mount = 1;                  // 1 windscreen (the player's own car left out of the pass), 0 just ahead of the nose
 } g_set;
+
+// GTA2DX9_BADAS_EVAL_CAMS=nose:75,windscreen:75,windscreen:90 (evaluation recordings only): every tick draws each of
+// these dashcams and sends them all, tagged by their index (WireFrame.reserved[0]); the first is the link's own.
+struct CamVariant { int mount; float hfov; };
+std::vector<CamVariant> g_vars;
+int g_curVar = 0;
 
 std::atomic<bool> g_autoDrive{false};
 std::atomic<bool> g_runReal{false};   // capture + socket wanted (the client thread watches it)
@@ -104,8 +112,8 @@ BadasOutput g_latest = {};
 bool g_haveLatest = false;
 ULONGLONG g_latestTick = 0;
 double g_tGameNow = 0.0;              // the game clock, for BadasLatest
-std::vector<uint8_t> g_pending;       // the next frame message to send (header + RGB)
-bool g_pendingFull = false;
+std::deque<std::vector<uint8_t>> g_pending;   // frame messages to send (header + RGB), oldest first
+constexpr size_t kPendingMax = 8;
 HANDLE g_wake = nullptr;
 struct SentStamp { uint32_t seq; LARGE_INTEGER at; };
 SentStamp g_sent[32] = {};
@@ -132,7 +140,7 @@ BadasCar g_car;                       // the car of the tick being captured
 bool g_wantMain = false;
 LARGE_INTEGER g_qpf = {};
 
-struct Pose { float x, y, z, heading, speed; int32_t damage; double t; uint32_t seq; uint32_t flags; };
+struct Pose { float x, y, z, heading, speed; int32_t damage; double t; uint32_t seq; uint32_t flags; uint32_t variant; };
 Pose g_tickPose = {};
 
 // D3D resources
@@ -336,6 +344,7 @@ void Enqueue(const Pose& p, const uint8_t* bgra, int pitch) {
     h.speed = p.speed;
     h.metresPerBlock = g_set.mpb;
     h.damage = p.damage;
+    h.reserved[0] = p.variant;
     memcpy(msg.data(), &h, sizeof h);
     uint8_t* d = msg.data() + sizeof h;
     for (int y = 0; y < kSmall; ++y) {
@@ -343,13 +352,14 @@ void Enqueue(const Pose& p, const uint8_t* bgra, int pitch) {
         for (int x = 0; x < kSmall; ++x, s += 4, d += 3) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; }
     }
     std::lock_guard<std::mutex> lock(g_lock);
-    if (g_pendingFull) {
+    const size_t keep = g_vars.empty() ? 1 : kPendingMax;   // the link: the newest frame only; evaluation: every camera's
+    if (g_pending.size() >= keep) {
         ++g_stats.droppedUnsent;
+        g_pending.pop_front();
         // the dropped frame breaks the 8 Hz series: the server restarts at this one
         reinterpret_cast<WireFrame*>(msg.data())->flags |= kFlagCut;
     }
-    g_pending.swap(msg);
-    g_pendingFull = true;
+    g_pending.push_back(std::move(msg));
     ++g_stats.captured;
     if (g_wake) SetEvent(g_wake);
 }
@@ -391,6 +401,7 @@ void QueueSlot(IDirect3DDevice9* device, IDirect3DSurface9* src, const RECT* src
     s->state = 1;
     s->age = 0;
     s->pose = g_tickPose;
+    s->pose.variant = static_cast<uint32_t>(g_curVar);
 }
 
 // ------------------------------------------------------------------ client thread
@@ -501,7 +512,7 @@ void ClientThread() {
         bool have = false;
         {
             std::lock_guard<std::mutex> lock(g_lock);
-            if (g_pendingFull) { msg.swap(g_pending); g_pendingFull = false; have = true; }
+            if (!g_pending.empty()) { msg.swap(g_pending.front()); g_pending.pop_front(); have = true; }
         }
         if (have) {
             const WireFrame* h = reinterpret_cast<const WireFrame*>(msg.data());
@@ -607,12 +618,25 @@ void BadasLoad(const char* ini) {
     g_set.camHeightM = (std::max)(0.5f, (std::min)(3.0f, readF("badas_cam_height_m", 1.40f)));
     g_set.camAhead = (std::max)(-0.5f, (std::min)(1.0f, readF("badas_cam_ahead", 0.03f)));
     g_set.camPitchDeg = (std::max)(-30.0f, (std::min)(30.0f, readF("badas_cam_pitch", -3.0f)));
-    g_set.hfovDeg = (std::max)(30.0f, (std::min)(120.0f, readF("badas_hfov", 75.0f)));
+    g_set.hfovDeg = (std::max)(30.0f, (std::min)(120.0f, readF("badas_hfov", 90.0f)));
+    GetPrivateProfileStringA("auto_drive", "badas_cam_mount", "windscreen", b, sizeof b, ini);
+    g_set.mount = !_stricmp(b, "nose") ? 0 : 1;
+    char ev[256] = {};
+    if (GetEnvironmentVariableA("GTA2DX9_BADAS_EVAL_CAMS", ev, sizeof ev) > 0) {
+        for (char* tok = strtok(ev, ","); tok && g_vars.size() < 4; tok = strtok(nullptr, ",")) {
+            CamVariant v = {_strnicmp(tok, "nose", 4) ? 1 : 0, g_set.hfovDeg};
+            if (const char* c = strchr(tok, ':')) v.hfov = (std::max)(30.0f, (std::min)(120.0f, static_cast<float>(atof(c + 1))));
+            g_vars.push_back(v);
+        }
+        for (size_t i = 0; i < g_vars.size(); ++i)
+            Log("badas: evaluation camera %zu: %s, %.0f deg across", i, g_vars[i].mount ? "windscreen" : "nose", g_vars[i].hfov);
+    }
     if (g_set.port <= 0 || g_set.port > 65535) g_set.port = 47820;
     g_loaded = true;
     static const char* kCap[] = {"auto", "offscreen", "mainview", "off"};
-    Log("badas: [auto_drive] badas=%d mock=%d port %d capture %s | dashcam %.2f m up, %.2f block ahead of the nose, pitch %.1f, %.0f deg across | "
-        "%.2f m a block", g_set.ini ? 1 : 0, g_set.mock ? 1 : 0, g_set.port, kCap[g_set.capture], g_set.camHeightM, g_set.camAhead,
+    Log("badas: [auto_drive] badas=%d mock=%d port %d capture %s | dashcam on the %s, %.2f m up (%.2f block ahead with the nose mount), "
+        "pitch %.1f, %.0f deg across | %.2f m a block", g_set.ini ? 1 : 0, g_set.mock ? 1 : 0, g_set.port, kCap[g_set.capture],
+        g_set.mount ? "windscreen (own car hidden)" : "nose", g_set.camHeightM, g_set.camAhead,
         g_set.camPitchDeg, g_set.hfovDeg, g_set.mpb);
 }
 
@@ -711,10 +735,21 @@ bool BadasFrame(IDirect3DDevice9* device, bool inLevel, bool paused, bool street
     return true;
 }
 
+int BadasCameraCount() { return g_vars.empty() ? 1 : static_cast<int>(g_vars.size()); }
+void BadasSelectCamera(int i) { g_curVar = g_vars.empty() ? 0 : (std::max)(0, (std::min)(static_cast<int>(g_vars.size()) - 1, i)); }
+bool BadasHideOwnCar() { return (g_vars.empty() ? g_set.mount : g_vars[g_curVar].mount) == 1 && g_car.haveCabin; }
+
 void BadasDashcamCamera(float eye[3], float* yaw, float* pitch, float* fovY, int width, int height) {
     const BadasCar& c = g_car;
-    const float up = g_set.camHeightM / g_set.mpb;
-    const float ahead = c.nose + g_set.camAhead;
+    const int mount = g_vars.empty() ? g_set.mount : g_vars[g_curVar].mount;
+    const float hfov = g_vars.empty() ? g_set.hfovDeg : g_vars[g_curVar].hfov;
+    float up = g_set.camHeightM / g_set.mpb;
+    float ahead = c.nose + g_set.camAhead;
+    if (mount == 1 && c.haveCabin) {
+        // behind the glass at the mirror, the way a dashcam is mounted: just behind the windscreen's base line, under the roof
+        ahead = c.windscreen - 0.06f;
+        up = (std::min)(up, c.roof - 0.04f);
+    }
     const float gx = c.x + c.dirX * ahead, gy = c.y + c.dirY * ahead;
     eye[0] = gx;
     eye[1] = c.z + up;
@@ -722,7 +757,7 @@ void BadasDashcamCamera(float eye[3], float* yaw, float* pitch, float* fovY, int
     *yaw = std::atan2(c.dirX, -c.dirY);
     *pitch = g_set.camPitchDeg * 3.14159265f / 180.0f;
     const float aspect = static_cast<float>(width) / static_cast<float>((std::max)(1, height));
-    *fovY = 2.0f * std::atan(std::tan(g_set.hfovDeg * 0.5f * 3.14159265f / 180.0f) / aspect);
+    *fovY = 2.0f * std::atan(std::tan(hfov * 0.5f * 3.14159265f / 180.0f) / aspect);
 }
 
 bool BadasBeginCapture(IDirect3DDevice9* device) {

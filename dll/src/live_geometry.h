@@ -80,6 +80,11 @@ void SetGhostSwitch(int which, bool on);
 // Up to two game objects whose sprites are not drawn at all this frame: the
 // player's own pedestrian and his car, from his own eyes. Null clears one.
 void SetHiddenObjects(const void* first, const void* second);
+// AUTO-DRIVE / BADAS: the next Draw calls are the safety model's dashcam (a secondary pass): per-frame state kept as the
+// main pass left it, only what is within farBlocks ahead (figures and props within nearBlocks), never `hideObject` (the
+// player's car sprite object; nullptr: drawn). See g_pass in live_geometry.cpp.
+void LiveSetSecondaryPass(bool on, const void* hideObject, float farBlocks, float nearBlocks);
+bool LiveSecondaryPass();
 // REMIX-3D-QUALITY: while on, the first of the hidden objects (the player, from his
 // own eyes) is not dropped but drawn as his figure with textures Remix keeps out of
 // primary rays (rtx.playerModelTextures): no body in the picture, a shadow on the

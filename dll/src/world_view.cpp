@@ -3962,6 +3962,9 @@ void WorldView::CheckDrawnShape(int corners) {
 // transition's blend. The sun stands where the ini says, or follows the
 // day/night clock when asked to. Under a Remix runtime with an atmosphere of
 // its own the dome is left out: that sky is the real one.
+double g_badasCarParts[16] = {};
+const char* const* g_badasCarPartNames = nullptr;
+int g_badasCarPartCount = 0;
 // AUTO-DRIVE / BADAS: this frame's sky, for the dashcam pass (BadasDashcamPass).
 struct BadasSky { bool valid; gta2::SkyColours colours; float blend; double seconds; };
 BadasSky g_badasSky = {};
@@ -4197,6 +4200,13 @@ void WorldView::BadasDashcamPass() {
             if (ahead > 0.2f && ahead < 2.5f) car.nose = ahead;
             break;
         }
+        float deck = 0.0f, roof = 0.0f, windscreen = 0.0f, halfWidth = 0.0f;
+        if (CarBodiesCabin(p.vehicleSprite, &deck, &roof, &windscreen, &halfWidth) && roof > 0.15f && windscreen > -1.0f &&
+            windscreen < 2.0f) {
+            car.haveCabin = true;
+            car.windscreen = windscreen;
+            car.roof = roof;
+        }
     }
     const ViewMode mode = CurrentViewMode();
     const bool street = g_presentStreet && !g_viewMoving && mode != ViewMode::Classic && transitionT_ >= 1.0f;
@@ -4205,32 +4215,62 @@ void WorldView::BadasDashcamPass() {
     if (!gta2dx9::BadasFrame(device, worldUploaded_ && !map_.Empty(), paused, street, renderer_.IsRemixDevice(),
                              street && mode == ViewMode::FirstPerson, car))
         return;
-    float eye[3], yaw = 0.0f, pitch = 0.0f, fovY = 1.0f;
-    gta2dx9::BadasDashcamCamera(eye, &yaw, &pitch, &fovY, renderer_.Width(), renderer_.Height());
-    gta2::Camera cam = camera_;
-    cam.SetPosition(gta2::Vec3{eye[0], eye[1], eye[2]});
-    cam.SetOrientation(yaw, pitch);
-    cam.SetRoll(0.0f);
-    cam.SetFovY(fovY);
-    cam.SetNearZ(0.05f);
-    if (!gta2dx9::BadasBeginCapture(device)) return;
+    // One dashcam (more only in an evaluation recording, GTA2DX9_BADAS_EVAL_CAMS). The sprite pass runs as a secondary
+    // pass: near and ahead only (cars and quads 15 blocks, figures and props 5), the per-frame state kept, and with the
+    // windscreen mount the player's own car left out (live_geometry.h LiveSetSecondaryPass).
     LARGE_INTEGER t0, t1, t2, f;
     QueryPerformanceCounter(&t0);
-    if (g_badasSky.valid) renderer_.DrawSky(cam, gta2::SkyConfig(), g_badasSky.colours, g_badasSky.blend, g_badasSky.seconds);
-    renderer_.DrawWorld(cam);
-    QueryPerformanceCounter(&t1);
-    live_.Draw(device, cam, renderer_.Width(), renderer_.Height());
-    QueryPerformanceCounter(&t2);
-    gta2dx9::BadasEndCapture(device);
+    double passWorld = 0.0, passLive = 0.0;
+    for (int ci = 0; ci < gta2dx9::BadasCameraCount(); ++ci) {
+        gta2dx9::BadasSelectCamera(ci);
+        float eye[3], yaw = 0.0f, pitch = 0.0f, fovY = 1.0f;
+        gta2dx9::BadasDashcamCamera(eye, &yaw, &pitch, &fovY, renderer_.Width(), renderer_.Height());
+        gta2::Camera cam = camera_;
+        cam.SetPosition(gta2::Vec3{eye[0], eye[1], eye[2]});
+        cam.SetOrientation(yaw, pitch);
+        cam.SetRoll(0.0f);
+        cam.SetFovY(fovY);
+        cam.SetNearZ(0.05f);
+        if (!gta2dx9::BadasBeginCapture(device)) break;
+        QueryPerformanceCounter(&t0);
+        if (g_badasSky.valid) renderer_.DrawSky(cam, gta2::SkyConfig(), g_badasSky.colours, g_badasSky.blend, g_badasSky.seconds);
+        renderer_.DrawWorld(cam);
+        QueryPerformanceCounter(&t1);
+        LiveSetSecondaryPass(true, gta2dx9::BadasHideOwnCar() ? p.vehicleSprite : nullptr, 15.0f, 5.0f);
+        live_.Draw(device, cam, renderer_.Width(), renderer_.Height());
+        LiveSetSecondaryPass(false, nullptr, 0.0f, 0.0f);
+        QueryPerformanceCounter(&t2);
+        {   // the dashcam's cars by part (car_bodies.cpp), logged with the pass's cost
+            const double* pm = nullptr; const char* const* pn = nullptr;
+            const int np = CarBodiesPartStats(&pm, &pn);
+            for (int k = 0; k < np && k < 16; ++k) g_badasCarParts[k] += pm[k];
+            g_badasCarPartNames = pn; g_badasCarPartCount = np;
+        }
+        gta2dx9::BadasEndCapture(device);
+        QueryPerformanceFrequency(&f);
+        passWorld += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(f.QuadPart);
+        passLive += 1000.0 * static_cast<double>(t2.QuadPart - t1.QuadPart) / static_cast<double>(f.QuadPart);
+    }
+    gta2dx9::BadasSelectCamera(0);
     // the pass's own cost, world and sprite pass apart (every 80 passes, 10 s at 8 Hz)
-    static double worldMs = 0.0, liveMs = 0.0;
+    static double worldMs = 0.0, liveMs = 0.0, stageMs[kDrawStages] = {};
     static int passes = 0;
-    QueryPerformanceFrequency(&f);
-    worldMs += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(f.QuadPart);
-    liveMs += 1000.0 * static_cast<double>(t2.QuadPart - t1.QuadPart) / static_cast<double>(f.QuadPart);
+    worldMs += passWorld;
+    liveMs += passLive;
+    for (int i = 0; i < kDrawStages; ++i) stageMs[i] += LiveDrawStageMs()[i];
     if (++passes == 80) {
-        Log("badas: dashcam pass CPU: sky+world %.2f ms, sprite pass %.2f ms (mean of 80)", worldMs / 80.0, liveMs / 80.0);
+        Log("badas: dashcam pass CPU: sky+world %.2f ms, sprite pass %.2f ms (setup %.2f loop %.2f skid %.2f issue %.2f cars %.2f "
+            "props %.2f objects %.2f peds %.2f rest %.2f) (mean of 80)", worldMs / 80.0, liveMs / 80.0, stageMs[0] / 80, stageMs[1] / 80,
+            stageMs[2] / 80, stageMs[3] / 80, stageMs[4] / 80, stageMs[5] / 80, stageMs[6] / 80, stageMs[7] / 80, stageMs[8] / 80);
+        if (g_badasCarPartNames) {
+            char line[512]; int at = 0;
+            for (int k = 0; k < g_badasCarPartCount && k < 16 && at < 480; ++k)
+                at += snprintf(line + at, sizeof line - at, " %s %.2f", g_badasCarPartNames[k], g_badasCarParts[k] / 80.0);
+            Log("badas: dashcam cars by part (ms):%s", line);
+        }
+        for (double& v : g_badasCarParts) v = 0.0;
         worldMs = liveMs = 0.0;
+        for (double& v : stageMs) v = 0.0;
         passes = 0;
     }
 }

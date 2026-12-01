@@ -50,7 +50,7 @@ DEFAULT_MODEL = "empiricearth/badas-3.0-edge"
 def parse_header(buf: bytes) -> dict:
     (magic, hb, seq, flags, t, w, h, x, y, z, heading, speed, mpb, damage, _r0, _r1) = struct.unpack(FRAME_FMT, buf[:FRAME_SIZE])
     return dict(magic=magic, header_bytes=hb, seq=seq, flags=flags, t=t, w=w, h=h, x=x, y=y, z=z, heading=heading,
-                speed=speed, mpb=mpb, damage=damage)
+                speed=speed, mpb=mpb, damage=damage, variant=_r0)
 
 
 def recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -75,8 +75,9 @@ def read_frame(sock: socket.socket):
     return hd, head + extra + pix
 
 
-def iter_bdrec(path: str):
-    """A recording (the frame messages as sent, back to back) -> (header, rgb bytes)."""
+def iter_bdrec(path: str, variant=None):
+    """A recording (the frame messages as sent, back to back) -> (header, rgb bytes); `variant`: only that evaluation
+    camera's frames (GTA2DX9_BADAS_EVAL_CAMS tags each frame with its camera's index)."""
     with open(path, "rb") as f:
         while True:
             head = f.read(FRAME_SIZE)
@@ -89,6 +90,8 @@ def iter_bdrec(path: str):
             pix = f.read(hd["w"] * hd["h"] * 3)
             if len(pix) < hd["w"] * hd["h"] * 3:
                 return
+            if variant is not None and hd["variant"] != variant:
+                continue
             yield hd, pix
 
 
