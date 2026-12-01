@@ -2218,3 +2218,102 @@ film and puddles are ~2.5 ms (31.5 -> 29 with `wx_wet_mode=0`); turning off the 
 itself (not taken further here). Before the fix the CPU-side instance traffic hid that GPU time (present 0.3 ms: the
 frame waited in the sprites stage instead). The one-frame ~115 ms sprites spike on the frame of the V switch in rain is
 older and not the wet ground (it is there with `wx_wet_mode=0`; the log puts it with "Remix wet material level 3").
+
+## First-use hitches after r100 (1 Dec 2026, QA5090-HITCH3)
+
+5090 release QA r100 (build d1dec615, /mnt/gta2/qa5090/round_8.md) was clean on stability and failed on first-use
+hitches: render-thread Remix glass splits over 8 ms (068_van_4 12.8-18.1 ms in most scenarios, 006_box_car_1_paint
+224.5 ms in live_weather, `cg.splithere` 40-118 a run) and car hull first draws of 130-235 ms.
+
+### Causes (from the r100 logs and the code)
+
+1. **Every split made ahead was thrown away at the first car frame.** `CarBodiesDraw` called
+   `CarBodiesReleaseDevice()` whenever `g_device != device`, and `g_device` starts null, so the first frame with
+   cars released everything, and `CarGlassReleaseDevice` cleared `g_split`: all the warm-up's Remix splits (140-300
+   "ahead") and their classic-view static buffers. Every car's first street-view draw then split its meshes on the
+   render thread again. That is the "copy none: a base model's mesh" lines (532 of the r100 split lines), 068_van_4
+   at 12-18 ms each scenario, and 006_box_car_1_paint at 224.5 / 243.7 ms. Fix: release only on a real device
+   change, and keep `g_split` on a release (CPU data, no device object; the static buffers still go and
+   `g_aheadDone` is rewound so the classic warm-up makes them again).
+2. **Derived copies made in the same second as the base's first draw got no splits.** `SplitDerived` read the
+   masks from `g_stemGlass`, which only the render thread fills (CarGlassReady, at the base's first street draw).
+   The worker made the copies (wheel/door split, dent steps) ~10 ms after the base's first draw while the base's
+   glass build was still queued behind them (they are queued urgent at the front), found no masks, cleared the
+   pending flag with no splits, and `WearMayShow` showed them: soak C, 068_van#nowheels / #nodoor / #dent1-3,
+   068_van_4 13-18 ms five times. Fix: the masks come from the base's own glass record (`g_models` by the copy's
+   name up to the first `#`); while that build is queued or running the copy goes back on the queue right behind
+   it (pending stays set, so the car keeps its previous body). `CarGlassForgetModel` drops a re-queued job too.
+3. **A base car seen while its splits were being made.** `Build` set state 2 before `SplitAhead` (240 ms for
+   006_box_car); a car seen then took state 3 and split on the render thread. Fix: `Glass::splitsReady`;
+   `CarGlassReady` returns false (painted windows) until it is set, and `CarGlassPending` says pending.
+4. Mask textures: `CarGlassReady` made all of a model's mask textures (up to 11, a 3x3 blur each) in one call:
+   55-160 ms on Tokyo, up to 7 ms on the 5090. Now one per call; the car keeps painted windows until the last.
+5. Wheel copies' emptied meshes (0 vertices) went through `SplitFor` on the render thread (0 ms, but counted in
+   `cg.splithere`): an empty split now, not counted.
+6. **Car hull first draws.** A car model's first draw made its textures and buffers in that frame: 056_taxi 21 meshes,
+   buffers 128 ms (storm_night); 4-7 new cars in the frame after a warp 136-235 ms (storm_warps, soak A/B). The
+   warm-up (cars are its last group, ~25 s into a level) had not reached them, and when it did, one warm-up step
+   made a whole model's buffers whatever the budget. Fixes:
+   - `HullMayShow` (car_bodies.cpp): a base model goes on screen only once its textures and buffers exist, made one
+     item at a time within 6 ms a frame shared by all cars (the budget checked before every item). Until then the
+     car is drawn from its sprite body if that is already built, else not at all (first sight only, 1-6 frames on
+     Tokyo): building a sprite body just to stand in cost 20-120 ms on Tokyo, as much as the model. The model is
+     moved to the front of the warm-up. The player's own or driven car is never held.
+   - A texture file the reader thread has not brought yet is not read on the render thread: it goes to the front of
+     the reader (`PrefetchUrgent`, read past the byte cap; the list skips it later), the car waits; after 20 held
+     frames it is read here anyway.
+   - `WarmModelBuffers` takes a time budget and its step resumes next frame.
+   - Derived copies (`WearMayShow`) make their textures inside the same per-frame budget as their buffers, and the
+     generated door card (VEHICLE-ART-26, 45-50 ms at the first door swung on Tokyo) is made with the warm-up's first
+     call.
+7. **Own paint on the render thread.** `IdentityForVehicle` measures a model's own paint synchronously (16-31 ms a
+   model); the own-paint thread started only after 150 classic frames or at the first car, so a run that went
+   straight to the street (soak A's warp at 13 s) measured four models in one frame (identity 55.9 ms of the 174 ms
+   hitch). It now starts with the warm-up (the level's first frame).
+
+### Tokyo A/B (plain renderer, Wine, L4; warp loop in third person, 25 cycles, base and fix run side by side)
+
+`gamerun/keys_h100_warp.sh` (to_level, V, then `wf_warploop.py`), stages `stage_hitch_base` (fork/camera-modes
+5376810e) and `stage_hitch_fix`. Tokyo's frames are noisy (many 100+ ms frames in both from the shared host), so the
+cars stage itself is compared (the frames the log details), six base runs against the final fix:
+
+| | base (fork 5376810e), 6 runs | fix, final build (2 runs, fix8/fix9) |
+|---|---|---|
+| car model first draws over 4 ms | 7-10 a run, 387-1316 ms in all | 3 a run, 16-18 ms in all (derived copies and bases already made) |
+| worst car first draw | 143-300 ms (textures 120-280 ms, buffers up to 74 ms) | 8.4 ms |
+| cars stage >= 100 ms (frames) | 1-7 a run (hull draws 132-694 ms) | 1-2 a run (see below) |
+| car "identity" part (own paint) worst | 42-141 ms | none listed |
+| cars held before their first draw | - | 6-8 a run, 1-13 frames each |
+| `cg.splithere` | 0 (plain renderer: no Remix splits) | 0 |
+
+The cars-stage frames still over 100 ms in the fix runs: (a) the player boarding the parked 068 van at the first
+warp when that van had not been seen before (125-133 ms): the player's own car is never held, so its textures are
+made at once, as the base build does at that car's first draw (base: 16-180 ms for the same van, at boarding or
+earlier); (b) single `DrawLamps` / `glass inside` stalls around frame 5000-7000 of a run (one D3D call waiting on
+wined3d), present in the base runs too (base5 lamps 178 ms, base3 99 ms): not first use, and not seen on the 5090
+in r100. One texture on Tokyo costs 40-56 ms to create (`car bodies: ...: 1 textures ... made in 56.1 ms`), on the
+5090 0.4 ms (r100: 20 textures 8.4 ms); the per-frame budget is checked between items, so on Tokyo a held car's
+frame can still carry one such texture. Tokyo's whole-frame hitch count is dominated by such host
+noise (40-60 frames over 100 ms a run in both builds), so it is not the metric here.
+
+The Remix split path does not run on Tokyo; causes 1-3 and 5 are from the r100 logs and the code.
+
+### 5090 verification recipe
+
+Build: camera-modes at or after this merge. In the play folder, the usual QA ini (intro off), Remix on.
+1. One `live_weather` and one `storm_night` scenario as in r100, and the warp loop (`rc_soak.ps1`/warploop) for
+   10 minutes; soak C (V loop) 10 minutes.
+2. In each `gta2dx9.log`:
+   - `grep "remix split" gta2dx9.log | grep -E "\(([89]|[1-9][0-9]+)\.[0-9] ms"` must print nothing;
+   - the last `mem:` line's `cg.splithere` should stay at 0-2 for the whole run (r100: 40-118), `cg.splitahead`
+     roughly as before (140-300);
+   - `grep "made ready over"` shows which cars were held and for how many frames (expect 1-10);
+     `grep "mesh buffers made in"` lists any frame where one car's textures/buffers took over 12 ms (expect none
+     but the player's car at boarding, and that well under 100 ms);
+   - no `hitch @` line of 100 ms or more after the level-load frames (the first ~5 after "warm-up progress: 0.0 s"),
+     and `grep "model first draw" | awk '$6+0 > 30'` for cars (`0NN_`) empty;
+   - `grep "identity 5[0-9]\|identity [1-9][0-9][0-9]"` on the `car parts` detail lines: nothing.
+3. VRAM: peak no higher than r100's 9.4 GB in the soaks (the splits kept across the first car frame are the ones
+   r100 recomputed anyway; nothing new is retained).
+4. Look: a car may appear as its sprite body for a few frames at most (first sight only); windows of a car whose
+   splits are still being made show painted until they are ready (under a second).
