@@ -295,3 +295,30 @@ should be confirmed or fixed:**
 7. **The mini-map at m37 draws something else** (`m37_*`). The warp landed on the same spot both times (8.5,
    70.95, level 4, from `vreg.jsonl`), but the disc now shows a dark block where 14 Nov showed the road. This is
    at the map's west edge. It is in the HUD only, not the 3D view.
+
+### Follow-up of 1 Dec: items 1, 6 and 7
+
+A/B captures of only the `raised_w03` and `m37` points (`VREG_SHOTS=out/vreg3_shots.json`): before = the `849f8a79`
+stage (`out/vreg3_before`), after = `1fea8ce4` (`out/vreg3_after`, side-by-side crops `cmp_haze_chase.png`,
+`cmp_haze_street.png`, `cmp_mailbox.png`, before on top).
+
+1. **Green-yellow horizon band: a bug, fixed (VREG-HAZE, e06638b6).** Not a sunset look: the clock is held at
+   12:30. Not dde1b9b3 either. The DISTRICTS grade multiplies the fog and horizon colours per district
+   (`wil.dstyle`: `downtown_corporate` fog 0.9 0.97 1.1, `downtown_core` 1.08). The noon haze's blue is 0.93, and
+   0.93 x 1.1 = 1.02 -> 261, which `D3DCOLOR_XRGB` masks to 5: `D3DRS_FOGCOLOR` became yellow-green and the far city
+   faded into it (a far pixel (146,197,3) before, (147,199,241) after). The fog colour and the ambient are now packed
+   saturated, and the graded fog and horizon clamped to 1. After: the pale haze of the 14 Nov goldens.
+6. **The m37 mailbox: a bug, fixed (VREG-MAILBOX, 1fea8ce4).** The prop is still placed (`DrawProps`' wall rule, 0.40
+   toward the wall, its back ~0.10 off the map's wall). The facade kit (on by default since 42a4acdf) stands that wall's
+   plinth and piers 0.185-0.195 proud, so the kit hid the mailbox and left a sliver of its door. With the kit stream
+   loaded, wall props (mailbox, bin, bench, hydrant) keep their back 0.20 off the map's wall. After: the mailbox stands
+   in front of the wall again.
+7. **The m37 mini-map: intended, no change.** The disc's content is the same map. The old disc turned 36 deg
+   matches the new one to 0.4 grey levels (mean, ring 14-60 px round the player). The disc is heading-up by the
+   street camera's yaw (`ViewCameraAngles`). The regression camera overrides only the drawn eye, not that yaw. So the
+   disc shows the chase camera's heading under the fixed pose. Since the boom changes, that camera settles behind
+   the player after the warp (yaw 0, he faces north, his arrow points up). On 14 Nov it was 36 deg off. The "dark
+   block" at the west edge is the block west of him, which comes into the disc's left side when north is up.
+
+The goldens `849f8a79` still hold the band and the hidden mailbox: reseed `raised_w03_*` and `m37_street`
+(or the whole set) at the next reseed.
