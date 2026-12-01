@@ -48,4 +48,8 @@ bool AdVizOwnsRoute();
 // Auto Drive is on (driving, braking, stuck or just arrived) and the visualisation is enabled.
 bool AdVizActive();
 
+// The modern HUD (hud3d.cpp) steps aside for the Auto Drive HUD in the street views: money, lives, weapon,
+// respect, mini-map and health bar hidden; hearts and wanted stars kept.
+bool AdVizHudTakeover();
+
 }  // namespace gta2dx9

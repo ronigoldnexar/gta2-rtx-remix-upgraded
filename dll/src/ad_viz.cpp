@@ -35,6 +35,8 @@
 #include "../../src/gta2_map.h"
 #include "car_bodies.h"
 #include "city_map.h"
+#include "city_route.h"
+#include "hud3d.h"
 #include "debug_overlay.h"
 #include "live_geometry.h"
 #include "log.h"
@@ -109,7 +111,7 @@ struct Config {
     bool hazard = true;       // viz_hazard: the hazard highlight and the BRAKING cue
     bool hud = true;          // viz_hud: the card
     bool classic = true;      // viz_classic: also in the classic view while Auto Drive is on
-    int camera = 0;           // viz_camera: the cinematic camera at start: 0 off, 1 auto, 2 high chase, 3 low chase, 4 orbit, 5 side, 6 front
+    int camera = 2;           // viz_camera: the cinematic camera at start: 0 off, 1 auto, 2 high chase, 3 low chase, 4 orbit, 5 side, 6 front
     int cameraKey = 'K';     // viz_camera_key (not F8: GTA2 opens its Options there)
     float shotSeconds = 8.0f; // viz_camera_shot_seconds (auto: each shot this long)
     float ribbonPct = 1.0f;   // viz_ribbon_pct / 100: plain renderer brightness
@@ -145,7 +147,7 @@ void ReadConfig() {
         c.hazard = I("viz_hazard", 1) != 0;
         c.hud = I("viz_hud", 1) != 0;
         c.classic = I("viz_classic", 1) != 0;
-        if (!g_cfgLogged) c.camera = (std::max)(0, (std::min)(6, I("viz_camera", 0)));
+        if (!g_cfgLogged) c.camera = (std::max)(0, (std::min)(6, I("viz_camera", 2)));
         char key[16] = {};
         GetPrivateProfileStringA("auto_drive", "viz_camera_key", "K", key, sizeof key, ini);
         c.cameraKey = ParseKey(key);
@@ -298,6 +300,7 @@ struct AdInfo {
     float etaSeconds = -1.0f;
     std::vector<float> routeX, routeZ; // renderer frame, from near the car on
     float speedMps = -1.0f;            // Auto Drive's own reading of the car's speed (< 0: none, measure it)
+    float maxMps = -1.0f;              // the speed Auto Drive allows itself here (cruise, corner...)
     const char* hold = "";             // what holds the car back now ("red light", "car ahead", ...)
 };
 AdInfo g_ad;
@@ -331,6 +334,13 @@ float g_riskShown = 0.0f;         // the smoothed risk, eased for the picture
 float g_alertShown = 0.0f;        // 0..1 the alert's weight, eased
 float g_brakeShown = 0.0f;        // 0..1 the BRAKING cue
 float g_modeShown[6] = {};        // the mode weights, eased
+float g_riskHist[100] = {};       // the shown risk, every 0.1 s game time, the last 10 s (ring)
+int g_riskHistAt = 0;
+double g_riskHistT = -1.0;
+int g_intentTurn = 0;             // the best mode's intent: -1 left, 0 straight, 1 right
+int g_intentSpeed = 0;            // -1 braking, 0 holding, 1 accelerating
+float g_intentAccel = 0.0f;       // m/s^2 over the first two seconds of the best mode
+float g_tripStart = -1.0f;        // blocks to go when this drive began (the trip card's progress)
 
 // The visualisation's own stand-in for the BADAS output (GTA2DX9_AD_VIZ_MOCK=1, or GTA2DX9_BADAS_MOCK=1
 // while badas_link.h is not in the tree; 2 adds a scripted risk pulse every 24 s for judging the colours). Six constant-turn arcs round the car's measured speed and
@@ -422,7 +432,7 @@ bool VizMockLatest(BadasOutput* out) {
             for (int k = 0; k < 40; k += 2) {
                 const float px = g_pose.x + (o.traj[0][k][0] * g_pose.nx + o.traj[0][k][1] * lx) / mpb;
                 const float pz = g_pose.z + (o.traj[0][k][0] * g_pose.nz + o.traj[0][k][1] * lz) / mpb;
-                if (std::hypot(ox - px, oz - pz) < 0.55f) { tHit = (std::min)(tHit, (k + 1) * o.dt); return; }
+                if (std::hypot(ox - px, oz - pz) < 0.42f) { tHit = (std::min)(tHit, (k + 1) * o.dt); return; }
             }
         };
         CarFootprint feet[48];
@@ -433,7 +443,7 @@ bool VizMockLatest(BadasOutput* out) {
         }
         for (const AimPed& ap : LiveAimPeds()) if (!ap.corpse && !InOwnCar(ap.x, ap.z)) test(ap.x, ap.z);
     }
-    float q = tHit < 90.0f ? Clamp01(1.25f - tHit / 3.2f) : 0.04f;
+    float q = tHit < 90.0f ? Clamp01(1.1f - tHit / 2.6f) : 0.04f;
     if (v < 1.0f) q *= v;   // standing still is not a risk
     if (level >= 2) {
         const float ph = std::fmod(static_cast<float>(now), 24.0f);
@@ -510,6 +520,7 @@ void ReadInputs() {
             const float mpb = st.metresPerBlock > 0.1f ? st.metresPerBlock : kCityMapMetresPerBlock;
             ad.remainingBlocks = st.distanceM / mpb;
             ad.speedMps = st.speedMps;
+            ad.maxMps = st.cruiseMps;
             ad.hold = st.hold ? st.hold : "";
             const float v = (std::max)(std::fabs(st.speedMps), 0.5f * st.cruiseMps);
             if (v > 0.5f && ad.state != AdState::Arrived) ad.etaSeconds = st.distanceM / v;
@@ -549,18 +560,21 @@ void ReadInputs() {
 // ---- risk colours ---------------------------------------------------------------------------
 
 struct Rgb { float r, g, b; };
+// The BADAS palette: the future trajectory in mint (#2EE6B0), shifting to amber (#F59E0B) and red (#EF4444) with
+// the smoothed risk (red from the 0.75 alert); the past path violet (#8B5CF6), the speed cyan (#22D3EE).
+constexpr Rgb kMint = {0.180f, 0.902f, 0.690f}, kMintDeep = {0.098f, 0.827f, 0.635f}, kAmber = {0.961f, 0.620f, 0.043f},
+              kRed = {0.937f, 0.267f, 0.267f}, kViolet = {0.545f, 0.361f, 0.965f}, kCyanUi = {0.133f, 0.827f, 0.933f};
 Rgb RiskColour(float r) {
-    // calm blue -> cyan -> amber -> red at the alert
-    static const float kAt[5] = {0.0f, 0.30f, 0.55f, 0.75f, 1.0f};
-    static const Rgb kC[5] = {{0.20f, 0.52f, 1.00f}, {0.18f, 0.86f, 1.00f}, {1.00f, 0.72f, 0.16f}, {1.00f, 0.30f, 0.12f}, {1.00f, 0.10f, 0.16f}};
+    static const float kAt[4] = {0.0f, 0.35f, 0.60f, 0.75f};
+    static const Rgb kC[4] = {kMint, kMint, kAmber, kRed};
     r = Clamp01(r);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         if (r <= kAt[i + 1]) {
             const float u = Smooth((r - kAt[i]) / (kAt[i + 1] - kAt[i]));
             return {Lerp(kC[i].r, kC[i + 1].r, u), Lerp(kC[i].g, kC[i + 1].g, u), Lerp(kC[i].b, kC[i + 1].b, u)};
         }
     }
-    return kC[4];
+    return kRed;
 }
 Rgb Pale(Rgb c, float w) { return {Lerp(c.r, 1.0f, w), Lerp(c.g, 1.0f, w), Lerp(c.b, 1.0f, w)}; }
 
@@ -602,6 +616,8 @@ bool ShownMode(int m, std::vector<float>* xs, std::vector<float>* zs) {
     // Prepend where the output's clock started (the car's position then), so the line begins at the car.
     xs->insert(xs->begin(), g_cur.anchor.x);
     zs->insert(zs->begin(), g_cur.anchor.z);
+    xs->insert(xs->begin(), g_cur.anchor.x - g_cur.anchor.nx * 1.5f);
+    zs->insert(zs->begin(), g_cur.anchor.z - g_cur.anchor.nz * 1.5f);
     return xs->size() >= 2;
 }
 
@@ -732,79 +748,112 @@ void FindHazard(const std::vector<PathPt>& path, double now, float dt) {
 // ---- the frame's shapes, shared by both renderers -------------------------------------------
 
 struct Shapes {
-    std::vector<PathPt> ribbon;
+    std::vector<PathPt> ribbon;     // the band: the best mode, then the route on from where it ends
     float ribbonHalf = 0.25f;
+    float trajLen = 0.0f;           // how much of the band is the prediction (the rest is the route)
     std::vector<PathPt> modes[6];
     float modeW[6] = {};
-    std::vector<PathPt> lng;
-    std::vector<PathPt> route;
+    std::vector<PathPt> trail;      // the last ~3 s driven (violet)
+    bool turn = false;              // a turn on the band within 60 m
+    PathPt turnAt = {};
+    int turnDir = 0;                // -1 left, 1 right
     bool beacon = false;
     float bx = 0, by = 0, bz = 0;
-    Rgb colour = {0.2f, 0.8f, 1.0f};
-    float flow = 0.0f;   // the chevrons' phase, blocks
-    bool stub = false;   // the ribbon is the standing stub (dimmer, no chevrons)
+    Rgb colour = kMint;
+    bool stub = false;              // standing: the short stub
 };
 Shapes g_shapes;
-float g_flow = 0.0f;
 bool g_active = false;
 
+// The route on from the point of it nearest (x, z): its points after that, renderer frame.
+void RouteFrom(float x, float z, std::vector<float>* xs, std::vector<float>* zs) {
+    const std::vector<float>& rx = g_ad.routeX;
+    const std::vector<float>& rz = g_ad.routeZ;
+    if (rx.size() < 2) return;
+    size_t best = 0;
+    float bd = 1e9f;
+    for (size_t k = 0; k < rx.size(); ++k) {
+        const float d = std::hypot(rx[k] - x, rz[k] - z);
+        if (d < bd) { bd = d; best = k; }
+    }
+    if (bd > 2.5f) return;   // the prediction left the route: the band ends with it
+    for (size_t k = best + 1; k < rx.size(); ++k) { xs->push_back(rx[k]); zs->push_back(rz[k]); }
+}
+
 void BuildShapes(float dt) {
+    (void)dt;
     Shapes& S = g_shapes;
     S = Shapes();
     S.colour = RiskColour(g_riskShown);
-    g_flow += dt * (1.4f + 0.35f * (std::max)(0.0f, g_speedBps));
-    S.flow = g_flow;
+    S.ribbonHalf = (std::max)(0.17f, (std::min)(0.40f, g_pose.halfW * 0.95f));
+    const float mpb = g_cur.valid ? g_cur.mpb : kCityMapMetresPerBlock;
     std::vector<float> xs, zs;
-    if (g_cfg.ribbon && ShownMode(g_cur.best, &xs, &zs)) {
-        const float maxLen = 30.0f * (1.0f - 0.55f * g_brakeShown);
-        BuildPath(xs, zs, g_pose.halfL * 0.85f, 0.18f, maxLen, 0.025f, &S.ribbon);
-        S.ribbonHalf = (std::max)(0.17f, (std::min)(0.40f, g_pose.halfW * 0.92f));
-        // Standing or creeping, the prediction is a few centimetres long: a short stub straight ahead of the nose
-        // (dimmed: S.stub) says the car holds, instead of the ribbon blinking out.
+    if (g_cfg.ribbon) {
+        bool have = ShownMode(g_cur.best, &xs, &zs);
+        float predLen = 0.0f;
+        for (size_t k = 1; k < xs.size(); ++k) predLen += std::hypot(xs[k] - xs[k - 1], zs[k] - zs[k - 1]);
+        if (!have) {   // no BADAS output: the band is the route (from behind the car)
+            xs.assign({g_pose.x - g_pose.nx * 1.5f, g_pose.x}); zs.assign({g_pose.z - g_pose.nz * 1.5f, g_pose.z});
+            predLen = 1.5f;
+            have = true;
+        }
+        if (g_cfg.route && !xs.empty()) RouteFrom(xs.back(), zs.back(), &xs, &zs);
+        // On an alert (or Auto Drive braking for BADAS) the band shortens to where the car would stop.
+        const float v = (std::max)(0.0f, g_speedBps);
+        const float stop = v * v / (2.0f * 2.6f) + 0.8f;
+        const float hot = (std::max)(g_alertShown, g_brakeShown);
+        const float maxLen = Lerp(36.0f, (std::max)(1.2f, stop), hot);
+        BuildPath(xs, zs, -g_pose.halfL * 0.7f, 0.15f, maxLen + g_pose.halfL * 0.7f, 0.02f, &S.ribbon);
+        S.trajLen = predLen;
         if (S.ribbon.empty() || S.ribbon.back().s < 1.6f) {
-            std::vector<float> sx = {g_pose.x, g_pose.x + g_pose.nx * 4.0f}, sz = {g_pose.z, g_pose.z + g_pose.nz * 4.0f};
-            BuildPath(sx, sz, g_pose.halfL * 0.85f, 0.18f, 1.8f, 0.025f, &S.ribbon);
+            std::vector<float> sx = {g_pose.x - g_pose.nx, g_pose.x + g_pose.nx * 4.0f}, sz = {g_pose.z - g_pose.nz, g_pose.z + g_pose.nz * 4.0f};
+            BuildPath(sx, sz, -g_pose.halfL * 0.7f, 0.15f, 2.6f, 0.02f, &S.ribbon);
             S.stub = true;
+        }
+        // The next turn on the band within 60 m: where its heading has turned 35 degrees over 1.5 blocks.
+        const size_t n = S.ribbon.size();
+        const int span = 10;   // 1.5 blocks at 0.15
+        for (size_t k = 0; k + span < n && !S.stub; ++k) {
+            if (S.ribbon[k].s < 1.0f) continue;
+            if (S.ribbon[k].s * mpb > 60.0f) break;
+            const PathPt& a = S.ribbon[k];
+            const PathPt& b = S.ribbon[k + span];
+            const float ta = std::atan2(-a.lx, a.lz), tb = std::atan2(-b.lx, b.lz);   // forward = (lz, -lx)
+            const float d = WrapPi(tb - ta);
+            if (std::fabs(d) > 0.61f) {
+                S.turn = true;
+                S.turnAt = S.ribbon[k + span / 2];
+                S.turnDir = d > 0 ? -1 : 1;
+                break;
+            }
         }
     }
     if (g_cfg.modes && g_cur.valid) {
         float maxP = 1e-3f;
         for (int m = 0; m < g_cur.nModes; ++m) if (m != g_cur.best) maxP = (std::max)(maxP, g_cur.prob[m]);
+        const float lowRisk = 1.0f - Smooth((g_riskShown - 0.45f) / 0.15f);   // only while the risk is low or medium
         for (int m = 0; m < g_cur.nModes; ++m) {
-            const float want = m == g_cur.best ? 0.0f : 0.25f + 0.75f * Clamp01(g_cur.prob[m] / maxP);
-            g_modeShown[m] += (want - g_modeShown[m]) * (1.0f - std::exp(-dt / 0.3f));
+            const float want = m == g_cur.best ? 0.0f : (0.25f + 0.75f * Clamp01(g_cur.prob[m] / maxP)) * lowRisk;
+            g_modeShown[m] += (want - g_modeShown[m]) * (1.0f - std::exp(-kStep / 0.3f));
             if (m == g_cur.best || g_modeShown[m] < 0.03f) continue;
             if (ShownMode(m, &xs, &zs)) BuildPath(xs, zs, g_pose.halfL * 0.85f, 0.3f, 24.0f, 0.02f, &S.modes[m]);
             S.modeW[m] = g_modeShown[m] * Clamp01(0.15f + g_cur.prob[m] * 2.5f);
         }
     }
-    // The long path is MotionStream's PAST ego path (newest first, 0.5 s apart): a faint trail of dots behind the car.
-    if (g_cfg.longPath && g_cur.valid && g_cur.nLong > 1) {
-        float lx, lz;
-        LeftOf(g_cur.anchor.nx, g_cur.anchor.nz, &lx, &lz);
-        float acc = 0.0f, ceiling = g_pose.y + 0.75f;
-        for (int k = 0; k < g_cur.nLong; ++k) {
-            const float fx = g_cur.lng[k][0] / g_cur.mpb, fy = g_cur.lng[k][1] / g_cur.mpb;
+    // The past path: where the car was over the last ~3 s (the pose history), behind it.
+    if (g_cfg.longPath && g_hist.size() >= 3) {
+        float acc = 0.0f;
+        for (size_t k = g_hist.size(); k-- > 0;) {
+            const Pose& h = g_hist[k];
             PathPt p;
-            p.x = g_cur.anchor.x + g_cur.anchor.nx * fx + lx * fy;
-            p.z = g_cur.anchor.z + g_cur.anchor.nz * fx + lz * fy;
-            if (!S.lng.empty()) acc += std::hypot(p.x - S.lng.back().x, p.z - S.lng.back().z);
-            if (acc > 40.0f) break;
-            float gy;
-            if (!GroundY(p.x, p.z, ceiling, &gy)) continue;
-            ceiling = gy + 0.75f;
-            p.y = gy + 0.02f; p.s = acc;
-            p.lx = lx; p.lz = lz;
-            if (std::hypot(p.x - g_pose.x, p.z - g_pose.z) < g_pose.halfL + 0.2f) continue;   // under the car
-            S.lng.push_back(p);
+            p.x = h.x; p.z = h.z; p.y = h.y + 0.02f;
+            if (!S.trail.empty()) acc += std::hypot(p.x - S.trail.back().x, p.z - S.trail.back().z);
+            p.s = acc;
+            LeftOf(h.nx, h.nz, &p.lx, &p.lz);
+            if (std::hypot(p.x - g_pose.x, p.z - g_pose.z) < g_pose.halfL * 0.9f) continue;   // under the car
+            if (!S.trail.empty() && std::hypot(p.x - S.trail.back().x, p.z - S.trail.back().z) < 0.12f) continue;
+            S.trail.push_back(p);
         }
-    }
-    if (g_cfg.route && g_ad.routeX.size() >= 2) {
-        xs.assign(1, g_pose.x); zs.assign(1, g_pose.z);
-        xs.insert(xs.end(), g_ad.routeX.begin(), g_ad.routeX.end());
-        zs.insert(zs.end(), g_ad.routeZ.begin(), g_ad.routeZ.end());
-        const float start = S.ribbon.empty() ? 1.5f : (std::max)(1.5f, S.ribbon.back().s * 0.7f);
-        BuildPath(xs, zs, start, 0.4f, 34.0f, 0.022f, &S.route);
     }
     if (g_cfg.route && g_ad.haveDest) {
         S.beacon = true;
@@ -836,10 +885,8 @@ bool EnsureTexture(IDirect3DDevice9* d) {
         for (int x = 0; x < 64; ++x) {
             const float d = std::fabs((x + 0.5f) / 32.0f - 1.0f);   // 0 middle .. 1 edge
             float a = 0.0f;
-            if (y == 0) {   // the core: a thin translucent fill between two bright rails
-                const float rail = std::exp(-((d - 0.86f) / 0.06f) * ((d - 0.86f) / 0.06f));
-                const float fill = 0.40f * (1.0f - Smooth((d - 0.86f) / 0.12f)) * (0.75f + 0.25f * (1.0f - d));
-                a = (std::max)(rail, fill) * (1.0f - Smooth((d - 0.93f) / 0.07f));
+            if (y == 0) {   // the band: flat and solid, a crisp (one-texel antialiased) edge
+                a = 1.0f - Smooth((d - 0.955f) / 0.045f);
             } else if (y == 1) {   // the glow under it
                 a = std::exp(-d * d * 3.2f) * (1.0f - Smooth((d - 0.8f) / 0.2f));
             } else if (y == 2) {   // a soft line
@@ -904,33 +951,31 @@ void Flush(IDirect3DDevice9* d) {
     g_v.clear();
 }
 
+// The band is solid to its last five blocks, then fades out; it fades in under the car's tail.
 float RibbonFade(const PathPt& p, float len) {
-    const float u = len > 0.01f ? p.s / len : 1.0f;
-    return Smooth(p.s / 0.35f) * std::pow(Clamp01(1.0f - u), 0.85f);
+    return Smooth(p.s / 0.4f) * (1.0f - Smooth((p.s - (len - 5.0f)) / 5.0f));
 }
 
-// The chevrons along a path: a V every `gap` blocks, moving forward with the flow.
+// The band's half width at s: the car's, narrowing a little toward the far end.
+float BandHalf(const Shapes& S, float s, float len) { return S.ribbonHalf * (1.0f - 0.18f * Clamp01(s / (len > 0.01f ? len : 1.0f))); }
+
+// A turn chevron lying on the band at p (a "V" pointing into the turn's side and forward).
 template <class Fn>
-void Chevrons(const std::vector<PathPt>& P, float gap, float phase, float halfSpan, float depth, Fn emit) {
-    if (P.size() < 2) return;
-    const float len = P.back().s;
-    float s = gap - std::fmod(phase, gap);
-    size_t i = 0;
-    for (; s < len - depth; s += gap) {
-        while (i + 1 < P.size() && P[i + 1].s < s) ++i;
-        if (i + 1 >= P.size()) break;
-        const PathPt& a = P[i];
-        const PathPt& b = P[i + 1];
-        const float u = b.s > a.s ? (s - a.s) / (b.s - a.s) : 0.0f;
-        const float x = Lerp(a.x, b.x, u), y = Lerp(a.y, b.y, u), z = Lerp(a.z, b.z, u);
-        const float lx = Lerp(a.lx, b.lx, u), lz = Lerp(a.lz, b.lz, u);
-        const float fx = lz, fz = -lx;   // forward from left: left = (-fz, fx) -> f = (lz, -lx)
-        // the tip ahead, the arms back to the sides
-        const float tx = x + fx * depth * 0.5f, tz = z + fz * depth * 0.5f;
-        const float ax = x - fx * depth * 0.5f + lx * halfSpan, az = z - fz * depth * 0.5f + lz * halfSpan;
-        const float bx = x - fx * depth * 0.5f - lx * halfSpan, bz = z - fz * depth * 0.5f - lz * halfSpan;
-        emit(ax, az, tx, tz, bx, bz, y, s / (len > 0.01f ? len : 1.0f));
-    }
+void TurnChevron(const PathPt& p, int dir, float size, Fn stroke) {
+    const float fx = p.lz, fz = -p.lx;                 // forward
+    const float sx = -p.lx * dir, sz = -p.lz * dir;    // toward the turn (dir 1 right: -left)
+    // an arrow: a shaft along the band bending into the turn, and its head
+    const float bx = p.x - fx * size, bz = p.z - fz * size;          // tail
+    const float mx = p.x, mz = p.z;                                  // knee
+    const float tx = p.x + sx * size * 0.9f, tz = p.z + sz * size * 0.9f;   // tip
+    stroke(bx, bz, mx, mz);
+    stroke(mx, mz, tx, tz);
+    const float hx = (tx - mx), hz = (tz - mz);
+    const float hl = std::hypot(hx, hz);
+    if (hl < 1e-4f) return;
+    const float ux = hx / hl, uz = hz / hl, vx = -uz, vz = ux;
+    stroke(tx, tz, tx - ux * size * 0.45f + vx * size * 0.35f, tz - uz * size * 0.45f + vz * size * 0.35f);
+    stroke(tx, tz, tx - ux * size * 0.45f - vx * size * 0.35f, tz - uz * size * 0.45f - vz * size * 0.35f);
 }
 
 void DrawPlain(IDirect3DDevice9* d) {
@@ -978,117 +1023,68 @@ void DrawPlain(IDirect3DDevice9* d) {
     d->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
     d->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
     d->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-
-    const float K = g_cfg.ribbonPct * (S.stub ? 0.55f : 1.0f);
-    const Rgb c = S.colour;
-    const float hot = 0.35f + 0.65f * g_alertShown;   // the alert pulses the whole ribbon
-    const float pulse = 1.0f + 0.25f * g_alertShown * std::sin(static_cast<float>(g_gameT) * 9.0f);
-
-    // Additive layers: glow, mode lines, long path, chevrons. By day an added glow vanishes on the pale asphalt, so
-    // a blended tint under the band carries it there instead.
-    float sunEl = 0.0f, sunAz = 0.0f;
-    TimeOfDayAngles(&sunEl, &sunAz);
-    const float dayK = Smooth((sunEl + 2.0f) / 10.0f);
-    if (!S.ribbon.empty() && dayK > 0.02f) {
-        d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-        d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-        const float hw0 = S.ribbonHalf;
-        const float lenD = S.ribbon.back().s;
-        const Rgb deep = {c.r * 0.55f, c.g * 0.55f, c.b * 0.75f};
-        Band(S.ribbon, [&](const PathPt& p) { return hw0 * 1.35f * (1.0f - 0.3f * p.s / lenD); },
-             [&](const PathPt& p) { return Col(deep, 0.38f * dayK * (std::min)(1.0f, K) * RibbonFade(p, lenD)); }, kRowGlow);
-        Flush(d);
-    }
     d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+    d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+
+    const float K = (std::min)(1.0f, g_cfg.ribbonPct);
+    const Rgb c = S.colour;
     const float len = S.ribbon.empty() ? 1.0f : S.ribbon.back().s;
-    if (!S.ribbon.empty()) {
-        const float hw0 = S.ribbonHalf;
-        Band(S.ribbon, [&](const PathPt& p) { return hw0 * 1.9f * (1.0f - 0.3f * p.s / len); },
-             [&](const PathPt& p) { return Col(c, (0.30f + 0.15f * hot) * K * pulse * RibbonFade(p, len)); }, kRowGlow);
+    // the past path: a thin violet line, fading to nothing ~3 s back
+    if (S.trail.size() >= 2) {
+        const float l = S.trail.back().s;
+        Band(S.trail, [&](const PathPt&) { return 0.018f; }, [&](const PathPt& p) { return Col(kViolet, 0.9f * K * (1.0f - p.s / (l + 0.01f))); }, kRowSolid);
     }
+    // the other modes: very thin, faint mint lines
     for (int m = 0; m < 6; ++m) {
         const std::vector<PathPt>& P = S.modes[m];
         if (P.size() < 2) continue;
         const float l = P.back().s, w = S.modeW[m];
-        const Rgb pc = Pale(c, 0.45f);
-        Band(P, [&](const PathPt&) { return 0.045f; }, [&](const PathPt& p) { return Col(pc, 0.75f * w * K * RibbonFade(p, l)); }, kRowLine);
+        Band(P, [&](const PathPt&) { return 0.016f; }, [&](const PathPt& p) { return Col(Pale(kMint, 0.15f), 0.55f * w * K * RibbonFade(p, l)); }, kRowSolid);
     }
-    if (!S.lng.empty()) {
-        const float l = S.lng.back().s;
-        for (size_t i = 0; i < S.lng.size(); ++i) {
-            const PathPt& p = S.lng[i];
-            const float a = 0.35f * K * (1.0f - p.s / (l + 0.01f));
-            Stroke(p.x - p.lz * 0.08f, p.y, p.z + p.lx * 0.08f, p.x + p.lz * 0.08f, p.y, p.z - p.lx * 0.08f, 0.10f, Col(Pale(c, 0.3f), a), kRowSolid);
-        }
+    // the band: flat, solid (85 %), crisp-edged, car-wide
+    if (S.ribbon.size() >= 2) {
+        const float a0 = (S.stub ? 0.55f : 0.85f) * K;
+        Band(S.ribbon, [&](const PathPt& p) { return BandHalf(S, p.s, len); },
+             [&](const PathPt& p) { return Col(c, a0 * RibbonFade(p, len)); }, kRowCore);
     }
-    if (!S.ribbon.empty() && !S.stub) {
-        const float hw0 = S.ribbonHalf;
-        Chevrons(S.ribbon, 0.9f, S.flow, hw0 * 0.62f, hw0 * 0.7f, [&](float ax, float az, float tx, float tz, float bx, float bz, float y, float u) {
-            const float a = 0.85f * K * Smooth(u / 0.08f) * std::pow(Clamp01(1.0f - u), 1.2f);
-            const D3DCOLOR cc = Col(Pale(c, 0.35f), a);
-            Stroke(ax, y + 0.003f, az, tx, y + 0.003f, tz, 0.06f, cc, kRowLine);
-            Stroke(bx, y + 0.003f, bz, tx, y + 0.003f, tz, 0.06f, cc, kRowLine);
-        });
+    // the turn chevron on the band
+    if (S.turn) {
+        const PathPt& t = S.turnAt;
+        const float sz = S.ribbonHalf * 0.75f;
+        const D3DCOLOR wc = Col({0.04f, 0.06f, 0.09f}, 0.55f * K);
+        TurnChevron(t, S.turnDir, sz, [&](float x0, float z0, float x1, float z1) { Stroke(x0, t.y + 0.004f, z0, x1, t.y + 0.004f, z1, 0.06f, wc, kRowSolid); });
     }
-    // the hazard's footprint outline (additive, pulsing)
+    // the hazard: a soft red ring on the ground round it, pulsing
     if (g_haz.valid && g_haz.weight > 0.02f) {
-        const float m = 0.12f, a = g_haz.weight * (0.6f + 0.4f * std::sin(static_cast<float>(g_gameT) * 10.0f));
-        const Rgb hc = RiskColour((std::max)(0.8f, g_riskShown));
+        const float a = g_haz.weight * (0.75f + 0.25f * std::sin(static_cast<float>(g_gameT) * 8.0f));
         float gy = g_haz.cy;
         if (!GroundY(g_haz.cx, g_haz.cz, g_haz.cy + 0.75f, &gy)) gy = g_haz.cy;
         gy += 0.03f;
-        const float hx = g_haz.hx + m, hz = g_haz.hz + m;
-        float cx[4], cz[4];
-        const float sx[4] = {-1, 1, 1, -1}, sz[4] = {-1, -1, 1, 1};
-        for (int k = 0; k < 4; ++k) {
-            cx[k] = g_haz.cx + g_haz.rx * hx * sx[k] + g_haz.fx * hz * sz[k];
-            cz[k] = g_haz.cz + g_haz.rz * hx * sx[k] + g_haz.fz * hz * sz[k];
-        }
-        for (int k = 0; k < 4; ++k) {
-            const int j = (k + 1) & 3;
-            Stroke(cx[k], gy, cz[k], cx[j], gy, cz[j], 0.16f, Col(hc, 0.55f * a * K), kRowGlow);
-            Stroke(cx[k], gy, cz[k], cx[j], gy, cz[j], 0.05f, Col(Pale(hc, 0.3f), 0.95f * a * K), kRowSolid);
+        const float r = (std::max)(g_haz.hx, g_haz.hz) + 0.22f;
+        for (int k = 0; k < 40; ++k) {
+            const float a0 = k * 2.0f * kPi / 40, a1 = (k + 1) * 2.0f * kPi / 40;
+            Stroke(g_haz.cx + std::cos(a0) * r, gy, g_haz.cz + std::sin(a0) * r, g_haz.cx + std::cos(a1) * r, gy, g_haz.cz + std::sin(a1) * r,
+                   0.22f, Col(kRed, 0.55f * a), kRowGlow);
+            Stroke(g_haz.cx + std::cos(a0) * r, gy, g_haz.cz + std::sin(a0) * r, g_haz.cx + std::cos(a1) * r, gy, g_haz.cz + std::sin(a1) * r,
+                   0.045f, Col(Pale(kRed, 0.2f), 0.9f * a), kRowSolid);
         }
     }
-    // the destination beacon: a column of light and a ring on the ground
+    // the destination: a mint ring on the ground and a thin column
     if (S.beacon) {
-        const Rgb yc = {1.0f, 0.80f, 0.20f};
         const float dist = std::hypot(S.bx - g_pose.x, S.bz - g_pose.z);
         const float a = Clamp01((dist - 1.0f) / 3.0f) * K;
         float ex = S.bx - g_pose.x, ez = S.bz - g_pose.z;
         const float el = std::hypot(ex, ez);
         if (el > 1e-3f) { ex /= el; ez /= el; } else { ex = 1; ez = 0; }
-        const float w = 0.22f;
+        const float w = 0.10f;
         const float q[4][3] = {{S.bx - ez * w, S.by, S.bz + ex * w}, {S.bx + ez * w, S.by, S.bz - ex * w},
-                               {S.bx + ez * w, S.by + 7.0f, S.bz - ex * w}, {S.bx - ez * w, S.by + 7.0f, S.bz + ex * w}};
-        PushQuad(q, Col(yc, 0.75f * a), Col(yc, 0.0f), kRowGlow);
-        const float ph = std::fmod(static_cast<float>(g_gameT), 1.6f) / 1.6f;
-        for (int k = 0; k < 24; ++k) {
-            const float a0 = k * 2.0f * kPi / 24, a1 = (k + 1) * 2.0f * kPi / 24, r = 0.45f + 0.5f * ph;
+                               {S.bx + ez * w, S.by + 5.0f, S.bz - ex * w}, {S.bx - ez * w, S.by + 5.0f, S.bz + ex * w}};
+        PushQuad(q, Col(kMint, 0.7f * a), Col(kMint, 0.0f), kRowLine);
+        for (int k = 0; k < 32; ++k) {
+            const float a0 = k * 2.0f * kPi / 32, a1 = (k + 1) * 2.0f * kPi / 32, r = 0.5f;
             Stroke(S.bx + std::cos(a0) * r, S.by + 0.03f, S.bz + std::sin(a0) * r, S.bx + std::cos(a1) * r, S.by + 0.03f, S.bz + std::sin(a1) * r,
-                   0.06f, Col(yc, 0.9f * a * (1.0f - ph)), kRowSolid);
+                   0.07f, Col(kMint, 0.85f * a), kRowSolid);
         }
-    }
-    Flush(d);
-
-    // Blended layers: the core band and the route chevrons.
-    d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    if (!S.ribbon.empty()) {
-        const float hw0 = S.ribbonHalf;
-        Band(S.ribbon, [&](const PathPt& p) { return hw0 * (1.0f - 0.35f * p.s / len); },
-             [&](const PathPt& p) { return Col(c, (0.80f + 0.2f * hot) * (std::min)(1.0f, K) * RibbonFade(p, len), 1.0f); }, kRowCore);
-    }
-    if (S.route.size() >= 2) {
-        const Rgb rc = {0.86f, 0.94f, 1.0f};
-        const float l = S.route.back().s;
-        Chevrons(S.route, 1.3f, S.flow * 0.5f, 0.17f, 0.22f, [&](float ax, float az, float tx, float tz, float bx, float bz, float y, float u) {
-            const float a = 0.55f * Smooth(u / 0.1f) * std::pow(Clamp01(1.0f - u), 0.7f) * (std::min)(1.0f, K);
-            (void)l;
-            Stroke(ax, y, az, tx, y, tz, 0.07f, Col(rc, a), kRowSolid);
-            Stroke(bx, y, bz, tx, y, tz, 0.07f, Col(rc, a), kRowSolid);
-        });
     }
     Flush(d);
     d->SetTexture(0, nullptr);
@@ -1107,10 +1103,10 @@ int g_rxInstances = 0, g_rxFailed = 0;
 
 Rgb PaletteColour(int pal) {
     if (pal < kPalPale) return RiskColour((pal + 0.5f) / kBuckets);
-    if (pal < kPalRoute) return Pale(RiskColour((pal - kPalPale + 0.5f) / kBuckets), 0.45f);
-    if (pal == kPalRoute) return {0.80f, 0.92f, 1.0f};
-    if (pal == kPalDest) return {1.0f, 0.78f, 0.18f};
-    return {1.0f, 0.14f, 0.12f};
+    if (pal < kPalRoute) return Pale(RiskColour((pal - kPalPale + 0.5f) / kBuckets), 0.6f);
+    if (pal == kPalRoute) return kViolet;   // the past path
+    if (pal == kPalDest) return kMint;
+    return kRed;
 }
 
 // A small white texture for the materials' albedo: the remix_wet fog slabs that render under Ray Reconstruction
@@ -1241,14 +1237,17 @@ remixapi_MeshHandle EndBatch(int slot) {
         sf.skinning_hasvalue = 0; sf.material = p->mat;
         surfaces.push_back(sf);
     }
-    g_rxBatch.clear();
-    if (surfaces.empty()) return nullptr;
+    if (surfaces.empty()) { g_rxBatch.clear(); return nullptr; }
     remixapi_MeshInfo mesh = {};
     mesh.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO;
     mesh.hash = 0x4144564200000000ull ^ (static_cast<uint64_t>(slot) << 28) ^ (++g_rxMeshSerial);
     mesh.surfaces_values = surfaces.data(); mesh.surfaces_count = surfaces.size();
     remixapi_MeshHandle h = nullptr;
-    if (RemixApi()->CreateMesh(&mesh, &h) != REMIXAPI_ERROR_CODE_SUCCESS) {
+    // (the surfaces point into g_rxBatch's arrays: cleared only after the runtime has copied them; adviz_rr1 read
+    // freed memory here and the bridge faulted)
+    const remixapi_ErrorCode rc = RemixApi()->CreateMesh(&mesh, &h);
+    g_rxBatch.clear();
+    if (rc != REMIXAPI_ERROR_CODE_SUCCESS) {
         if (g_rxFailed++ < 6) Log("ad viz: Remix layer mesh %d refused", slot);
         return nullptr;
     }
@@ -1374,97 +1373,74 @@ int FadeLevel(float fade, int base) {
     return (std::min)(kLevels - 1, l);
 }
 
-void EmitRibbonLayer(const Shapes& S, int base, int bucket, float flow) {
+void EmitRibbonLayer(const Shapes& S, int base, int bucket) {
     const float len = S.ribbon.empty() ? 1.0f : S.ribbon.back().s;
-    // the ribbon: two rails, a dim solid fill between them (viz_remix_fill steps under the rails) and the flowing chevrons
-    const float rw = g_cfg.remixRail;
+    // the band: a solid emissive strip, car-wide
     if (S.ribbon.size() >= 2) {
-        const float hw0 = S.ribbonHalf;
         const int stub = S.stub ? 1 : 0;
         for (size_t i = 0; i + 1 < S.ribbon.size(); ++i) {
             const PathPt& a = S.ribbon[i];
             const PathPt& b = S.ribbon[i + 1];
-            const int lv = FadeLevel(RibbonFade(a, len), base + stub);
+            const int lv = FadeLevel(RibbonFade(a, len), base + 1 + stub);
             if (lv < 0) continue;
-            const float ha = hw0 * 0.88f * (1.0f - 0.35f * a.s / len), hb = hw0 * 0.88f * (1.0f - 0.35f * b.s / len);
-            for (int sgn = -1; sgn <= 1; sgn += 2) {
-                RxQuad(kPalRisk + bucket, lv, a.x + a.lx * ha * sgn, a.y + 0.004f, a.z + a.lz * ha * sgn, b.x + b.lx * hb * sgn, b.y + 0.004f,
-                       b.z + b.lz * hb * sgn, rw);
-            }
-            if (g_cfg.remixFill > 0 && lv + g_cfg.remixFill < kLevels)
-                RxQuad(kPalRisk + bucket, lv + g_cfg.remixFill, a.x, a.y, a.z, b.x, b.y, b.z, (ha + hb) * 2.0f * 0.5f - rw);
+            const float w = BandHalf(S, a.s, len) + BandHalf(S, b.s, len);
+            RxQuad(kPalRisk + bucket, lv, a.x, a.y, a.z, b.x, b.y, b.z, w);
         }
-        if (!S.stub) Chevrons(S.ribbon, 0.9f, flow, hw0 * 0.6f, hw0 * 0.65f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
-            const int lv = FadeLevel(Smooth(u / 0.08f) * std::pow(Clamp01(1.0f - u), 1.1f), base);
-            if (lv < 0) return;
-            RxQuad(kPalPale + bucket, lv, ax, y + 0.008f, az2, tx, y + 0.008f, tz, rw * 0.8f);
-            RxQuad(kPalPale + bucket, lv, bx, y + 0.008f, bz, tx, y + 0.008f, tz, rw * 0.8f);
-        });
+        if (S.turn) {
+            const PathPt& t = S.turnAt;
+            TurnChevron(t, S.turnDir, S.ribbonHalf * 0.75f, [&](float x0, float z0, float x1, float z1) {
+                RxQuad(kPalPale + bucket, base, x0, t.y + 0.01f, z0, x1, t.y + 0.01f, z1, 0.06f);
+            });
+        }
     }
-    // the other modes: thin dashed centre lines
+    // the other modes: very thin pale lines
     for (int m = 0; m < 6; ++m) {
         const std::vector<PathPt>& P = S.modes[m];
         if (P.size() < 2) continue;
         const float l = P.back().s;
-        const int lift = S.modeW[m] > 0.6f ? 2 : (S.modeW[m] > 0.3f ? 3 : 4);
-        for (size_t i = 0; i + 1 < P.size(); i += 2) {
-            const int lv = FadeLevel(RibbonFade(P[i], l), base + lift);
+        const int dim = S.modeW[m] > 0.6f ? 3 : 4;
+        for (size_t i = 0; i + 1 < P.size(); ++i) {
+            const int lv = FadeLevel(RibbonFade(P[i], l), base + dim);
             if (lv < 0) continue;
-            RxQuad(kPalPale + bucket, lv, P[i].x, P[i].y, P[i].z, P[i + 1].x, P[i + 1].y, P[i + 1].z, rw * 0.5f);
+            RxQuad(kPalPale + bucket, lv, P[i].x, P[i].y, P[i].z, P[i + 1].x, P[i + 1].y, P[i + 1].z, 0.02f);
         }
     }
-    // the long path: dots
-    for (size_t i = 0; i < S.lng.size(); ++i) {
-        const PathPt& p = S.lng[i];
-        const float f = 1.0f - p.s / (S.lng.back().s + 0.01f);
-        const int lv = FadeLevel(f, base + 3);
+    // the past path: a thin violet line
+    for (size_t i = 0; i + 1 < S.trail.size(); ++i) {
+        const float f = 1.0f - S.trail[i].s / (S.trail.back().s + 0.01f);
+        const int lv = FadeLevel(f, base + 1);
         if (lv < 0) continue;
-        RxQuad(kPalPale + bucket, lv, p.x - p.lz * 0.05f, p.y, p.z + p.lx * 0.05f, p.x + p.lz * 0.05f, p.y, p.z - p.lx * 0.05f, 0.06f);
+        RxQuad(kPalRoute, lv, S.trail[i].x, S.trail[i].y, S.trail[i].z, S.trail[i + 1].x, S.trail[i + 1].y, S.trail[i + 1].z, 0.04f);
     }
 }
 
-void EmitRouteLayer(const Shapes& S, int base, float flow) {
-    const float rw = g_cfg.remixRail;
-    // the route chevrons
-    if (S.route.size() >= 2) {
-        Chevrons(S.route, 1.3f, flow, 0.16f, 0.2f, [&](float ax, float az2, float tx, float tz, float bx, float bz, float y, float u) {
-            const int lv = FadeLevel(Smooth(u / 0.1f) * std::pow(Clamp01(1.0f - u), 0.7f), base + 2);
-            if (lv < 0) return;
-            RxQuad(kPalRoute, lv, ax, y, az2, tx, y, tz, rw * 0.8f);
-            RxQuad(kPalRoute, lv, bx, y, bz, tx, y, tz, rw * 0.8f);
-        });
-    }
+void EmitRouteLayer(const Shapes& S, int base) {
     // the destination: a standing column and a ring
     if (S.beacon) {
         const float dist = std::hypot(S.bx - g_pose.x, S.bz - g_pose.z);
         if (dist > 1.5f) {
-            RxQuad(kPalDest, base + 1, S.bx, S.by, S.bz, S.bx, S.by + 6.0f, S.bz, 0.08f, true);
-            for (int k = 0; k < 16; ++k) {
-                const float a0 = k * 2.0f * kPi / 16, a1 = (k + 1) * 2.0f * kPi / 16, r = 0.55f;
+            RxQuad(kPalDest, base + 1, S.bx, S.by, S.bz, S.bx, S.by + 5.0f, S.bz, 0.08f, true);
+            for (int k = 0; k < 24; ++k) {
+                const float a0 = k * 2.0f * kPi / 24, a1 = (k + 1) * 2.0f * kPi / 24, r = 0.5f;
                 RxQuad(kPalDest, base + 1, S.bx + std::cos(a0) * r, S.by + 0.03f, S.bz + std::sin(a0) * r, S.bx + std::cos(a1) * r, S.by + 0.03f,
-                       S.bz + std::sin(a1) * r, 0.05f);
+                       S.bz + std::sin(a1) * r, 0.06f);
             }
         }
     }
 }
 
 void EmitHazard(int base) {
-    // the hazard outline
+    // the hazard: a red ring round it
     if (g_haz.valid && g_haz.weight > 0.1f) {
-        const bool blink = std::sin(static_cast<float>(g_gameT) * 10.0f) > -0.3f;
+        const bool blink = std::sin(static_cast<float>(g_gameT) * 8.0f) > -0.3f;
         float gy = g_haz.cy;
         if (!GroundY(g_haz.cx, g_haz.cz, g_haz.cy + 0.75f, &gy)) gy = g_haz.cy;
         gy += 0.03f;
-        const float hx = g_haz.hx + 0.12f, hz = g_haz.hz + 0.12f;
-        float cx[4], cz[4];
-        const float sx[4] = {-1, 1, 1, -1}, sz[4] = {-1, -1, 1, 1};
-        for (int k = 0; k < 4; ++k) {
-            cx[k] = g_haz.cx + g_haz.rx * hx * sx[k] + g_haz.fx * hz * sz[k];
-            cz[k] = g_haz.cz + g_haz.rz * hx * sx[k] + g_haz.fz * hz * sz[k];
-        }
-        for (int k = 0; k < 4; ++k) {
-            const int j = (k + 1) & 3;
-            RxQuad(kPalHaz, base + (blink ? 0 : 2), cx[k], gy, cz[k], cx[j], gy, cz[j], 0.05f);
+        const float r = (std::max)(g_haz.hx, g_haz.hz) + 0.22f;
+        for (int k = 0; k < 24; ++k) {
+            const float a0 = k * 2.0f * kPi / 24, a1 = (k + 1) * 2.0f * kPi / 24;
+            RxQuad(kPalHaz, base + (blink ? 0 : 2), g_haz.cx + std::cos(a0) * r, gy, g_haz.cz + std::sin(a0) * r, g_haz.cx + std::cos(a1) * r, gy,
+                   g_haz.cz + std::sin(a1) * r, 0.07f);
         }
     }
 }
@@ -1485,29 +1461,29 @@ void DrawRemix() {
     const int bucket = RiskBucket(g_riskShown);
     if (!g_cfg.remixMesh) {
         ClearRemixLayers();
-        EmitRibbonLayer(S, base, bucket, S.flow);
-        EmitRouteLayer(S, base, S.flow * 0.5f);
+        EmitRibbonLayer(S, base, bucket);
+        EmitRouteLayer(S, base);
     } else {
-        // the ribbon layer: rebuilt on a new output, a risk step, a stub change, a day/night change, or once a second
-        static uint32_t seq = 0; static int bk = -1, bs = -1, stub = -1, built = -1000;
-        if (!g_rxLayer[0] || seq != g_cur.seq || bk != bucket || bs != base || stub != (S.stub ? 1 : 0) || g_rxFrame - built > 30) {
-            seq = g_cur.seq; bk = bucket; bs = base; stub = S.stub ? 1 : 0; built = g_rxFrame;
+        // the band layer: rebuilt on a new output, a risk step, a stub change, day/night, the car 0.4 block on, or 1 s
+        static uint32_t seq = 0; static int bk = -1, bs = -1, stub = -1, built = -1000, turn = -2;
+        static float px = 1e9f, pz = 1e9f;
+        const bool moved = std::hypot(g_pose.x - px, g_pose.z - pz) > 0.4f;
+        if (!g_rxLayer[0] || seq != g_cur.seq || bk != bucket || bs != base || stub != (S.stub ? 1 : 0) || moved || turn != (S.turn ? S.turnDir : 0) ||
+            g_rxFrame - built > 30) {
+            seq = g_cur.seq; bk = bucket; bs = base; stub = S.stub ? 1 : 0; built = g_rxFrame; px = g_pose.x; pz = g_pose.z;
+            turn = S.turn ? S.turnDir : 0;
             BeginBatch();
-            EmitRibbonLayer(S, base, bucket, 0.45f);
+            EmitRibbonLayer(S, base, bucket);
             RetireMesh(g_rxLayer[0]);
             g_rxLayer[0] = EndBatch(0);
         }
-        // the route layer: every 1.5 s or on a jump; chevrons kept on world positions (their phase from the route's end)
-        static int builtR = -1000; static float rx0 = 1e9f, rz0 = 1e9f; static int rbs = -1;
-        const float rmoved = S.route.empty() ? 0.0f : std::hypot(S.route[0].x - rx0, S.route[0].z - rz0);
-        if (g_rxFrame - builtR > 45 || rmoved > 4.0f || rbs != base || (!g_rxLayer[1] && (S.route.size() >= 2 || S.beacon))) {
-            builtR = g_rxFrame; rbs = base;
-            rx0 = S.route.empty() ? 1e9f : S.route[0].x; rz0 = S.route.empty() ? 1e9f : S.route[0].z;
-            const float remaining = g_ad.remainingBlocks > 0.0f ? g_ad.remainingBlocks : 0.0f;
-            const float startS = S.route.empty() ? 0.0f : (std::max)(1.5f, S.ribbon.empty() ? 1.5f : S.ribbon.back().s * 0.7f);
-            const float phase = 1.3f - std::fmod((std::max)(0.0f, remaining - startS), 1.3f);
+        // the destination layer: on a change of destination or day/night
+        static float bx0 = 1e9f, bz0 = 1e9f; static int rbs = -1, hadB = -1;
+        if ((S.beacon ? 1 : 0) != hadB || rbs != base || std::hypot(S.bx - bx0, S.bz - bz0) > 0.5f ||
+            (S.beacon && std::hypot(S.bx - g_pose.x, S.bz - g_pose.z) < 1.6f)) {
+            hadB = S.beacon ? 1 : 0; rbs = base; bx0 = S.bx; bz0 = S.bz;
             BeginBatch();
-            EmitRouteLayer(S, base, phase);
+            EmitRouteLayer(S, base);
             RetireMesh(g_rxLayer[1]);
             g_rxLayer[1] = EndBatch(1);
         }
@@ -1548,17 +1524,34 @@ void Tick(int frame) {
     g_riskShown += (riskWant - g_riskShown) * (1.0f - std::exp(-dt / 0.35f));
     g_alertShown += ((g_badasOnline && g_cur.alert ? 1.0f : 0.0f) - g_alertShown) * (1.0f - std::exp(-dt / 0.2f));
     g_brakeShown += ((g_ad.state == AdState::Braking ? 1.0f : 0.0f) - g_brakeShown) * (1.0f - std::exp(-dt / 0.15f));
-    if (!g_active) { g_shapes = Shapes(); g_haz.valid = false; g_haz.weight = 0.0f; ClearRemixLayers(); return; }
+    if (!g_active) { g_tripStart = -1.0f; g_shapes = Shapes(); g_haz.valid = false; g_haz.weight = 0.0f; ClearRemixLayers(); return; }
     BuildShapes(dt);
     FindHazard(g_shapes.ribbon, NowSec(), dt);
+    // the risk history (10 s) and the best mode's intent
+    if (g_riskHistT < 0.0 || g_gameT - g_riskHistT >= 0.1 || g_gameT < g_riskHistT) {
+        g_riskHistT = g_gameT;
+        g_riskHist[g_riskHistAt] = g_badasOnline ? g_riskShown : 0.0f;
+        g_riskHistAt = (g_riskHistAt + 1) % 100;
+    }
+    if (g_cur.valid && g_cur.nSteps >= 21) {
+        const float (*t)[2] = g_cur.traj[g_cur.best];
+        const int k = (std::min)(g_cur.nSteps - 1, 29);
+        const float ang = std::atan2(t[k][1], (std::max)(0.5f, t[k][0]));
+        g_intentTurn = ang > 0.2f ? -1 : (ang < -0.2f ? 1 : 0);
+        const float d1 = std::hypot(t[9][0], t[9][1]), d2 = std::hypot(t[19][0], t[19][1]) - d1;   // metres in each second
+        const float v1 = d1 / (10 * g_cur.dt), v2 = d2 / (10 * g_cur.dt);
+        g_intentAccel = (v2 - v1) / (10 * g_cur.dt);
+        g_intentSpeed = g_intentAccel > 0.35f ? 1 : (g_intentAccel < -0.35f ? -1 : 0);
+    }
+    if (g_ad.remainingBlocks > 0.0f && (g_tripStart < 0.0f || g_ad.remainingBlocks > g_tripStart + 3.0f)) g_tripStart = g_ad.remainingBlocks;
     static double lastLog = 0.0;
     const double now = NowSec();
     if (now - lastLog > 2.0) {
         lastLog = now;
         Log("ad viz: state %s, BADAS %s (seq %u, risk %.2f shown %.2f, alert %d, best %d), speed %.2f b/s, ribbon %zu pts (%.1f blocks), "
-            "route %zu, hazard %s %.2f, dest %s %.1f blocks",
+            "prediction %.1f, turn %d, trail %zu, hazard %s %.2f, dest %s %.1f blocks",
             AdStateName(g_ad.state), g_badasOnline ? "online" : "offline", g_cur.seq, g_cur.riskS, g_riskShown, g_cur.alert ? 1 : 0, g_cur.best,
-            g_speedBps, g_shapes.ribbon.size(), g_shapes.ribbon.empty() ? 0.0f : g_shapes.ribbon.back().s, g_shapes.route.size(),
+            g_speedBps, g_shapes.ribbon.size(), g_shapes.ribbon.empty() ? 0.0f : g_shapes.ribbon.back().s, g_shapes.trajLen, g_shapes.turn ? g_shapes.turnDir : 0, g_shapes.trail.size(),
             g_haz.valid ? (g_haz.ped ? "person" : "car") : "none", g_haz.weight, g_ad.haveDest ? "set" : "none", g_ad.remainingBlocks);
     }
 }
@@ -1570,7 +1563,8 @@ IDirect3DDevice9* g_device = nullptr;
 IDirect3DTexture9* g_fontTex = nullptr;
 int g_fontHeight = 0;
 float g_u = 1.0f;
-struct Fonts { ImFont *big = nullptr, *mid = nullptr, *label = nullptr, *small = nullptr; float bigPx = 0, midPx = 0, labelPx = 0, smallPx = 0; };
+struct Fonts { ImFont *num = nullptr, *big = nullptr, *mid = nullptr, *label = nullptr, *small = nullptr, *caps = nullptr, *mono = nullptr;
+               float numPx = 0, bigPx = 0, midPx = 0, labelPx = 0, smallPx = 0, capsPx = 0, monoPx = 0; };
 Fonts g_f;
 struct UiVertex { float x, y, z; D3DCOLOR col; float u, v; };
 constexpr DWORD kUiFvf = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
@@ -1609,11 +1603,20 @@ void BuildFonts(int height) {
     auto add = [&](const unsigned char* data, size_t size, float px) {
         return io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(data), static_cast<int>(size), px, &cfg, kRanges);
     };
-    g_f.bigPx = std::round(34 * g_u); g_f.midPx = std::round(18 * g_u); g_f.labelPx = std::round(13 * g_u); g_f.smallPx = std::round(11 * g_u);
-    g_f.big = add(kHudFontHeavy, sizeof kHudFontHeavy, g_f.bigPx);
-    g_f.mid = add(kHudFontHeavy, sizeof kHudFontHeavy, g_f.midPx);
+    // A clean, light sans for the numerals and text (the HUD's Barlow, its lighter cuts), small letter-spaced
+    // capitals for labels, and a monospace face for the build / credit line.
+    g_f.numPx = std::round(60 * g_u); g_f.bigPx = std::round(30 * g_u); g_f.midPx = std::round(19 * g_u); g_f.labelPx = std::round(14 * g_u);
+    g_f.smallPx = std::round(12 * g_u); g_f.capsPx = std::round(9.5f * g_u); g_f.monoPx = std::round(10 * g_u);
+    g_f.num = add(kHudFontText, sizeof kHudFontText, g_f.numPx);
+    g_f.big = add(kHudFontText, sizeof kHudFontText, g_f.bigPx);
+    g_f.mid = add(kHudFontText, sizeof kHudFontText, g_f.midPx);
     g_f.label = add(kHudFontBold, sizeof kHudFontBold, g_f.labelPx);
     g_f.small = add(kHudFontText, sizeof kHudFontText, g_f.smallPx);
+    g_f.caps = add(kHudFontBold, sizeof kHudFontBold, g_f.capsPx);
+    ImFontConfig mono;
+    mono.SizePixels = (std::max)(10.0f, g_f.monoPx);
+    g_f.mono = io.Fonts->AddFontDefault(&mono);
+    g_f.monoPx = mono.SizePixels;
     io.Fonts->Build();
     MakeFontTexture();
     g_fontHeight = height;
@@ -1764,7 +1767,7 @@ void Pin(ImDrawList* dl, ImVec2 tip, float s, Rgb c, float a) {
 
 // ---- the camera ------------------------------------------------------------------------------
 
-const char* const kShotNames[7] = {"OFF", "CINEMATIC", "HIGH CHASE", "LOW CHASE", "HIGH ORBIT", "SIDE TRACK", "FRONT"};
+const char* const kShotNames[7] = {"OFF", "CINEMATIC", "AUTO DRIVE VIEW", "LOW CHASE", "HIGH ORBIT", "SIDE TRACK", "FRONT"};
 constexpr int kCamModes = 7;
 int g_camMode = -1;              // 0 off, 1 auto, 2..5 a fixed shot
 double g_camToastAt = -10.0;
@@ -1799,7 +1802,9 @@ ShotPose ShotOf(int s) {
         case 4: return {kPi + g_orbit, 4.6f, 3.4f, 0.6f, 0.0f, 50.0f};   // high orbit (az from the nose; pi is behind)
         case 5: return {kPi * 0.42f, 2.9f, 0.55f, 0.9f, 0.18f, 52.0f};  // side tracking, a little ahead of the right door
         case 6: return {kPi * 0.08f, 3.7f, 0.75f, -0.2f, 0.15f, 46.0f}; // front, looking back at the car
-        default: return {kPi, 3.4f, 1.55f, 4.5f, 0.0f, 56.0f};          // high chase: the road ahead and the path on it
+        // the Auto Drive view: about 12 m back and 9 m up (4 m a block), pitched down ~26 degrees, wide, the car in
+        // the lower middle third and the band running ahead of it
+        default: return {kPi, 3.1f, 2.2f, 1.6f, 0.0f, 62.0f};
     }
 }
 
@@ -1824,7 +1829,9 @@ void PollCameraKey() {
 
 bool AdVizActive() { return g_active; }
 
-bool AdVizOwnsRoute() { return g_active && g_cfg.route && g_shapes.route.size() >= 2; }
+bool AdVizOwnsRoute() { return g_active && g_cfg.route && g_shapes.ribbon.size() >= 2; }
+
+bool AdVizHudTakeover() { return g_active && g_cfg.hud && StreetPresentation(); }
 
 void AdVizDrawWorld(IDirect3DDevice9* device, const gta2::Camera& camera, int frame, bool remix, bool street) {
     (void)camera;
@@ -1840,9 +1847,84 @@ void AdVizDrawWorld(IDirect3DDevice9* device, const gta2::Camera& camera, int fr
     }
 }
 
+namespace {
+// UI colours (sRGB 0..255)
+struct C8 { int r, g, b; };
+constexpr C8 kPanel = {11, 14, 20}, kPanel2 = {17, 21, 31}, kBorder = {31, 38, 51}, kLabel = {124, 134, 150}, kWhite = {244, 246, 250};
+ImU32 U8(C8 c, float a = 1.0f) { return UiCol(c.r, c.g, c.b, a); }
+
+// Text with letter spacing (the panels' small capitals).
+void Caps(ImDrawList* dl, float x, float y, const char* s, ImU32 col, int align = 0) {
+    const float sp = 1.1f * g_u;
+    float w = 0;
+    for (const char* q = s; *q; ++q) { char b[2] = {*q, 0}; w += TextW(g_f.caps, g_f.capsPx, b) + sp; }
+    if (align == 1) x -= w * 0.5f; else if (align == 2) x -= w;
+    for (const char* q = s; *q; ++q) {
+        char b[2] = {*q, 0};
+        dl->AddText(g_f.caps, g_f.capsPx, ImVec2(x, y - g_f.capsPx * 0.5f), col, b);
+        x += TextW(g_f.caps, g_f.capsPx, b) + sp;
+    }
+}
+
+void Panel(ImDrawList* dl, ImVec2 a, ImVec2 b, float alpha) {
+    const float r = 14 * g_u;
+    dl->AddRectFilled(ImVec2(a.x, a.y + 2 * g_u), ImVec2(b.x, b.y + 4 * g_u), UiCol(0, 0, 0, 0.25f * alpha), r);
+    dl->AddRectFilled(a, b, U8(kPanel, 0.86f * alpha), r);
+    dl->AddRect(a, b, U8(kBorder, alpha), r, 0, 1.0f);
+}
+
+// A turn arrow: a stem up and a head turned left (dir -1), right (1) or straight (0), in a box of size s at c.
+void TurnArrow(ImDrawList* dl, ImVec2 c, float s, int dir, ImU32 col, float th) {
+    const ImVec2 base(c.x - dir * s * 0.18f, c.y + s * 0.5f), knee(c.x - dir * s * 0.18f, c.y);
+    dl->AddLine(base, knee, col, th);
+    ImVec2 tip;
+    if (dir == 0) { tip = ImVec2(c.x, c.y - s * 0.5f); dl->AddLine(knee, tip, col, th); }
+    else { tip = ImVec2(c.x + dir * s * 0.42f, c.y - s * 0.32f); dl->AddLine(knee, tip, col, th); }
+    const float dx = tip.x - knee.x, dy = tip.y - knee.y, l = std::sqrt(dx * dx + dy * dy);
+    const float ux = dx / l, uy = dy / l, vx = -uy, vy = ux, h = s * 0.26f;
+    const ImVec2 p1(tip.x - ux * h + vx * h * 0.8f, tip.y - uy * h + vy * h * 0.8f), p2(tip.x - ux * h - vx * h * 0.8f, tip.y - uy * h - vy * h * 0.8f);
+    dl->AddTriangleFilled(tip, p1, p2, col);
+}
+
+void Chevrons2(ImDrawList* dl, float x, float y, float s, bool up, ImU32 col) {
+    for (int i = 0; i < 2; ++i) {
+        const float yy = y + (up ? -1 : 1) * (i * s * 0.45f - s * 0.22f);
+        const float d = up ? s * 0.3f : -s * 0.3f;
+        dl->AddLine(ImVec2(x - s * 0.4f, yy + d), ImVec2(x, yy), col, 1.6f * g_u);
+        dl->AddLine(ImVec2(x, yy), ImVec2(x + s * 0.4f, yy + d), col, 1.6f * g_u);
+    }
+}
+
+std::string GameName(const std::string& key) {
+    std::u16string t;
+    if (key.empty() || !Hud3dGameText(key.c_str(), &t)) return std::string();
+    std::string o;
+    for (char16_t c : t) if (c >= 0x20 && c < 0x7F) o.push_back(static_cast<char>(c));
+    while (!o.empty() && o[0] == ' ') o.erase(0, 1);
+    return o;
+}
+
+std::string DistrictName(float renderX, float renderZ) {
+    const citymap::Level* lv = CityMapLevel();
+    if (!lv) return std::string();
+    return GameName(lv->DistrictKeyAt(static_cast<int>(renderX), static_cast<int>(static_cast<float>(gta2::kMapHeight) - renderZ)));
+}
+
+std::string ClockText(float hours) {
+    while (hours < 0) hours += 24; while (hours >= 24) hours -= 24;
+    int h = static_cast<int>(hours), m = static_cast<int>((hours - h) * 60.0f);
+    const bool pm = h >= 12;
+    int h12 = h % 12; if (h12 == 0) h12 = 12;
+    char b[24];
+    snprintf(b, sizeof b, "%d:%02d %s", h12, m, pm ? "pm" : "am");
+    return b;
+}
+}  // namespace
+
 void AdVizDrawHud(IDirect3DDevice9* device, int width, int height) {
     if (!g_active || !device || width <= 0 || height <= 0 || DebugMenuVisible() || CityMapOpen()) return;
-    if (!g_cfg.classic && !StreetPresentation()) return;
+    const bool street = StreetPresentation();
+    if (!g_cfg.classic && !street) return;
     if (!EnsureContext(device, height)) return;
     ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(g_ctx);
@@ -1856,191 +1938,181 @@ void AdVizDrawHud(IDirect3DDevice9* device, int width, int height) {
     const double now = NowSec();
     const float t = static_cast<float>(g_gameT);
     const Rgb rc = RiskColour(g_riskShown);
+    const float mpb = g_cur.valid ? g_cur.mpb : kCityMapMetresPerBlock;
 
-    // Screen-space ribbon (no Remix instances, or viz_screen=1): the ribbon's edges projected.
-    const bool screenRibbon = g_cfg.screenFallback || (g_lastRemix && !RemixApiHasInstances());
-    if (screenRibbon && g_shapes.ribbon.size() >= 2) {
-        const float len = g_shapes.ribbon.back().s;
-        for (size_t i = 0; i + 1 < g_shapes.ribbon.size(); ++i) {
-            const PathPt& a = g_shapes.ribbon[i];
-            const PathPt& b = g_shapes.ribbon[i + 1];
-            const float h = g_shapes.ribbonHalf;
-            float p[4][2];
-            const float wx[4] = {a.x + a.lx * h, a.x - a.lx * h, b.x - b.lx * h, b.x + b.lx * h};
-            const float wz[4] = {a.z + a.lz * h, a.z - a.lz * h, b.z - b.lz * h, b.z + b.lz * h};
-            const float wy[4] = {a.y, a.y, b.y, b.y};
-            bool ok = true;
-            for (int k = 0; k < 4 && ok; ++k) ok = LiveWorldToScreen(wx[k], wy[k], wz[k], &p[k][0], &p[k][1]);
-            if (!ok) continue;
-            const ImVec2 q[4] = {ImVec2(p[0][0] * W, p[0][1] * H), ImVec2(p[1][0] * W, p[1][1] * H), ImVec2(p[2][0] * W, p[2][1] * H), ImVec2(p[3][0] * W, p[3][1] * H)};
-            const float f = RibbonFade(a, len);
-            dl->AddConvexPolyFilled(q, 4, UiRgb(rc, 0.28f * f));
-            dl->AddLine(q[0], q[3], UiRgb(Pale(rc, 0.3f), 0.9f * f), 2.0f * u);
-            dl->AddLine(q[1], q[2], UiRgb(Pale(rc, 0.3f), 0.9f * f), 2.0f * u);
-        }
-    }
-
-    // The hazard's brackets on screen.
-    if (g_cfg.hazard && g_haz.valid && g_haz.weight > 0.05f && CurrentViewMode() != ViewMode::Classic) {
-        const float top = g_haz.ped ? 0.62f : 0.42f;
-        float mnx = 1e9f, mny = 1e9f, mxx = -1e9f, mxy = -1e9f;
-        int got = 0;
-        const float sx[4] = {-1, 1, 1, -1}, sz[4] = {-1, -1, 1, 1};
-        for (int k = 0; k < 8; ++k) {
-            const float wx = g_haz.cx + g_haz.rx * g_haz.hx * sx[k & 3] + g_haz.fx * g_haz.hz * sz[k & 3];
-            const float wz = g_haz.cz + g_haz.rz * g_haz.hx * sx[k & 3] + g_haz.fz * g_haz.hz * sz[k & 3];
-            const float wy = g_haz.cy + (k >= 4 ? top : 0.0f);
-            float px, py;
-            if (!LiveWorldToScreen(wx, wy, wz, &px, &py)) continue;
-            ++got;
-            mnx = (std::min)(mnx, px * W); mxx = (std::max)(mxx, px * W);
-            mny = (std::min)(mny, py * H); mxy = (std::max)(mxy, py * H);
-        }
-        if (got >= 4 && mxx - mnx > 4 && mxx - mnx < W * 0.8f) {
-            const float pad = 6 * u;
-            mnx -= pad; mny -= pad; mxx += pad; mxy += pad;
-            const float a = g_haz.weight * (0.75f + 0.25f * std::sin(t * 10.0f));
-            const float L = (std::min)(14.0f * u, (mxx - mnx) * 0.3f);
-            const ImU32 c = UiRgb(RiskColour((std::max)(0.8f, g_riskShown)), a), sh = UiCol(0, 0, 0, 0.5f * a);
-            const float th = 2.6f * u;
-            const ImVec2 corners[4] = {ImVec2(mnx, mny), ImVec2(mxx, mny), ImVec2(mxx, mxy), ImVec2(mnx, mxy)};
-            const float dx[4] = {1, -1, -1, 1}, dy[4] = {1, 1, -1, -1};
-            for (int pass = 0; pass < 2; ++pass) {
-                const float o = pass == 0 ? 1.2f * u : 0.0f;
-                for (int k = 0; k < 4; ++k) {
-                    const ImVec2 p(corners[k].x + o, corners[k].y + o);
-                    dl->AddLine(p, ImVec2(p.x + dx[k] * L, p.y), pass == 0 ? sh : c, th);
-                    dl->AddLine(p, ImVec2(p.x, p.y + dy[k] * L), pass == 0 ? sh : c, th);
-                }
-            }
-            Txt(dl, g_f.label, g_f.labelPx, 0.5f * (mnx + mxx), mny - 9 * u, g_haz.ped ? "PEDESTRIAN" : "VEHICLE", c, 1);
-        }
-    }
-
-    // The destination pin (the objective pin's look), with its distance.
-    if (g_cfg.route && g_ad.haveDest && CurrentViewMode() != ViewMode::Classic) {
-        float gy = g_shapes.by + 1.2f, px, py;
+    // The destination pin (the objective pin's form, in mint), its distance over it.
+    if (street && g_cfg.route && g_ad.haveDest) {
+        float px, py;
         const float dist = std::hypot(g_ad.destX - g_pose.x, g_ad.destZ - g_pose.z);
-        if (dist > 1.5f && LiveWorldToScreen(g_ad.destX, gy, g_ad.destZ, &px, &py) && px > 0.03f && px < 0.97f && py > 0.08f && py < 0.95f) {
-            const float s = u * (std::max)(13.0f, (std::min)(22.0f, 22.0f - (dist - 6.0f) * 0.12f));
-            const ImVec2 tip(px * W, py * H + std::sin(t * 3.2f) * 0.18f * s);
-            Pin(dl, tip, s, {1.0f, 0.80f, 0.20f}, 0.95f);
+        if (dist > 1.5f && LiveWorldToScreen(g_ad.destX, g_shapes.by + 1.2f, g_ad.destZ, &px, &py) && px > 0.03f && px < 0.97f && py > 0.08f && py < 0.95f) {
+            const float sz = u * (std::max)(12.0f, (std::min)(20.0f, 20.0f - (dist - 6.0f) * 0.12f));
+            const ImVec2 tip(px * W, py * H + std::sin(t * 3.2f) * 0.18f * sz);
+            Pin(dl, tip, sz, kMint, 0.95f);
             const std::string d = CityMapDistanceText(g_ad.remainingBlocks > 0 ? g_ad.remainingBlocks : dist);
-            Txt(dl, g_f.label, g_f.labelPx, tip.x, tip.y - 2.05f * s - 8 * u, d.c_str(), UiCol(244, 240, 228, 0.95f), 1);
+            Txt(dl, g_f.label, g_f.labelPx, tip.x, tip.y - 2.05f * sz - 8 * u, d.c_str(), U8(kWhite, 0.95f), 1);
         }
     }
 
-    // BRAKING cue: a red chip at the top centre, under the clock's band.
+    // BRAKING: a pill at the top centre.
     if (g_cfg.hazard && g_brakeShown > 0.02f) {
         const float a = g_brakeShown;
-        const float pulse = 0.8f + 0.2f * std::sin(t * 12.0f);
         const char* s = "BRAKING";
-        const float tw = TextW(g_f.mid, g_f.midPx * 1.25f, s);
-        const float cx = W * 0.5f, cy = 96 * u, hw = tw * 0.5f + 26 * u, hh = 17 * u;
-        dl->AddRectFilled(ImVec2(cx - hw, cy - hh), ImVec2(cx + hw, cy + hh), UiCol(150, 14, 18, 0.88f * a * pulse), 5 * u);
-        dl->AddRect(ImVec2(cx - hw, cy - hh), ImVec2(cx + hw, cy + hh), UiCol(255, 120, 110, 0.9f * a), 5 * u, 0, 1.6f * u);
-        // a brake glyph: two arcs round a ring
-        const ImVec2 g(cx - hw + 15 * u, cy);
-        dl->AddCircle(g, 6.5f * u, UiCol(255, 240, 236, a), 20, 2.0f * u);
-        dl->AddText(g_f.label, g_f.labelPx * 0.9f, ImVec2(g.x - TextW(g_f.label, g_f.labelPx * 0.9f, "!") * 0.5f, g.y - g_f.labelPx * 0.45f), UiCol(255, 240, 236, a), "!");
-        Txt(dl, g_f.mid, g_f.midPx * 1.25f, cx + 8 * u, cy, s, UiCol(255, 244, 240, a), 1);
-        Txt(dl, g_f.small, g_f.smallPx, cx, cy + hh + 9 * u, "BADAS COLLISION ALERT", UiCol(255, 200, 190, 0.85f * a), 1);
+        const float tw = TextW(g_f.label, g_f.labelPx * 1.15f, s);
+        const float cx = W * 0.5f, cy = 30 * u, hw = tw * 0.5f + 30 * u, hh = 15 * u;
+        dl->AddRectFilled(ImVec2(cx - hw, cy - hh), ImVec2(cx + hw, cy + hh), UiCol(239, 68, 68, 0.92f * a), hh);
+        Chevrons2(dl, cx - hw + 16 * u, cy, 11 * u, false, U8(kWhite, a));
+        Txt(dl, g_f.label, g_f.labelPx * 1.15f, cx + 6 * u, cy, s, U8(kWhite, a), 1, false);
+        Caps(dl, cx, cy + hh + 10 * u, "BADAS COLLISION ALERT", UiCol(254, 202, 202, 0.9f * a), 1);
     }
 
-    // The card, bottom right.
-    if (g_cfg.hud) {
-        const float cw = 232 * u, ch = 112 * u;
-        const float x1 = W - 20 * u, y1 = H - 22 * u, x0 = x1 - cw, y0 = y1 - ch;
-        dl->AddRectFilled(ImVec2(x0 + 2 * u, y0 + 3 * u), ImVec2(x1 + 2 * u, y1 + 3 * u), UiCol(0, 0, 0, 0.30f), 8 * u);
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), UiCol(10, 14, 22, 0.82f), 8 * u);
-        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), UiCol(255, 255, 255, 0.10f), 8 * u, 0, 1.0f * u);
-        // the accent: the risk colour down the left edge
-        dl->AddRectFilled(ImVec2(x0, y0 + 8 * u), ImVec2(x0 + 3 * u, y1 - 8 * u), UiRgb(rc, 0.95f));
-        const float px = x0 + 14 * u, pr = x1 - 12 * u;
-        // row 1: AUTO DRIVE and the state chip
-        float ry = y0 + 15 * u;
-        Txt(dl, g_f.label, g_f.labelPx, px, ry, "AUTO DRIVE", UiCol(244, 240, 228, 0.95f));
+    if (g_cfg.hud && street) {
+        // Top left: the speed, km/h, the mode in mint, the MAX box.
+        const float x0 = 26 * u, y0 = 18 * u;
+        const float kmh = g_ad.speedMps >= 0.0f ? std::fabs(g_ad.speedMps) * 3.6f : (std::max)(0.0f, g_speedBps) * mpb * 3.6f;
+        char sp[16];
+        snprintf(sp, sizeof sp, "%.0f", kmh);
+        Txt(dl, g_f.num, g_f.numPx, x0 - 2 * u, y0 + 28 * u, sp, U8(kWhite));
+        Txt(dl, g_f.small, g_f.smallPx, x0, y0 + 62 * u, "km/h", U8(kWhite, 0.85f));
+        Txt(dl, g_f.label, g_f.labelPx, x0, y0 + 82 * u, "Auto Drive", UiRgb(kMint));
         {
-            Rgb sc = {0.25f, 0.85f, 1.0f};
-            if (g_ad.state == AdState::Arrived) sc = {0.35f, 0.95f, 0.45f};
-            else if (g_ad.state == AdState::Braking) sc = {1.0f, 0.22f, 0.18f};
-            else if (g_ad.state == AdState::Stuck) sc = {1.0f, 0.70f, 0.15f};
-            const char* st = AdStateName(g_ad.state);
-            const float tw = TextW(g_f.label, g_f.labelPx * 0.92f, st);
-            const float chx1 = pr, chx0 = chx1 - tw - 22 * u;
-            dl->AddRectFilled(ImVec2(chx0, ry - 8 * u), ImVec2(chx1, ry + 8 * u), UiRgb({sc.r * 0.25f, sc.g * 0.25f, sc.b * 0.25f}, 0.9f), 8 * u);
-            const float blink = g_ad.state == AdState::Braking ? 0.5f + 0.5f * std::sin(t * 12.0f) : 1.0f;
-            dl->AddCircleFilled(ImVec2(chx0 + 8 * u, ry), 3.2f * u, UiRgb(sc, blink), 12);
-            Txt(dl, g_f.label, g_f.labelPx * 0.92f, chx0 + 14 * u, ry, st, UiRgb(Pale(sc, 0.35f)), 0, false);
+            const float bx = x0, by = y0 + 96 * u, bw = 34 * u, bh = 38 * u;
+            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), U8(kWhite, 0.92f), 7 * u);
+            Caps(dl, bx + bw * 0.5f, by + 9 * u, "MAX", U8(kPanel), 1);
+            char mx[8];
+            const float lim = g_ad.maxMps > 0.5f ? g_ad.maxMps * 3.6f : 50.0f;
+            snprintf(mx, sizeof mx, "%.0f", std::round(lim / 5.0f) * 5.0f);
+            Txt(dl, g_f.mid, g_f.midPx, bx + bw * 0.5f, by + 25 * u, mx, U8(kPanel), 1, false);
         }
-        // row 2: the speed, the distance and ETA
-        ry = y0 + 46 * u;
+        // Next to it: the next turn, its distance, the district.
         {
-            const float mpb = g_cur.valid ? g_cur.mpb : kCityMapMetresPerBlock;
-            const float kmh = g_ad.speedMps >= 0.0f ? std::fabs(g_ad.speedMps) * 3.6f : (std::max)(0.0f, g_speedBps) * mpb * 3.6f;
-            char sp[16];
-            snprintf(sp, sizeof sp, "%.0f", kmh);
-            Txt(dl, g_f.big, g_f.bigPx, px, ry, sp, UiCol(250, 248, 240));
-            Txt(dl, g_f.label, g_f.labelPx * 0.85f, px + TextW(g_f.big, g_f.bigPx, sp) + 5 * u, ry + 6 * u, "KM/H", UiCol(200, 204, 210, 0.85f));
-            if (g_ad.remainingBlocks >= 0.0f) {
-                const std::string d = g_ad.state == AdState::Arrived ? std::string("ARRIVED") : CityMapDistanceText(g_ad.remainingBlocks);
-                Txt(dl, g_f.mid, g_f.midPx, pr, ry - 6 * u, d.c_str(), UiCol(244, 240, 228), 2);
-                if (g_ad.hold && g_ad.hold[0] && g_ad.state == AdState::Driving && strcmp(g_ad.hold, "badas") != 0) {
-                    std::string h = g_ad.hold;
-                    for (char& ch : h) ch = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
-                    Txt(dl, g_f.label, g_f.labelPx * 0.85f, pr, ry + 10 * u, h.c_str(), UiCol(255, 206, 110, 0.95f), 2);
-                } else if (g_ad.etaSeconds >= 0.0f && g_ad.state != AdState::Arrived) {
-                    char e[32];
-                    const int s = static_cast<int>(g_ad.etaSeconds + 0.5f);
-                    snprintf(e, sizeof e, "ETA %d:%02d", s / 60, s % 60);
-                    Txt(dl, g_f.label, g_f.labelPx * 0.85f, pr, ry + 10 * u, e, UiCol(190, 196, 204, 0.9f), 2);
-                }
-            } else {
-                Txt(dl, g_f.label, g_f.labelPx * 0.85f, pr, ry, "NO DESTINATION", UiCol(190, 196, 204, 0.8f), 2);
+            CityMapGuide guide;
+            const bool have = CityMapGuideNow(&guide);
+            int dir = 0;
+            float dm = -1.0f;
+            if (have && guide.turnBlocks >= 0.0f) { dir = guide.turnDir; dm = guide.turnBlocks * kCityMapMetresPerBlock; }
+            else if (g_shapes.turn) { dir = g_shapes.turnDir; dm = g_shapes.turnAt.s * mpb; }
+            const float ax = x0 + 112 * u, ay = y0 + 20 * u;
+            TurnArrow(dl, ImVec2(ax + 12 * u, ay), 24 * u, dir, U8(kWhite), 3.0f * u);
+            char dt[32];
+            if (dm >= 0.0f) snprintf(dt, sizeof dt, "%.0f m", dm >= 100.0f ? std::round(dm / 10.0f) * 10.0f : std::round(dm));
+            else snprintf(dt, sizeof dt, "%s", g_ad.remainingBlocks >= 0 ? CityMapDistanceText(g_ad.remainingBlocks).c_str() : "");
+            for (char* q = dt; *q; ++q) *q = static_cast<char>(tolower(static_cast<unsigned char>(*q)));
+            Txt(dl, g_f.big, g_f.bigPx * 0.85f, ax + 34 * u, ay - 2 * u, dt, U8(kWhite));
+            const std::string where = DistrictName(g_pose.x + g_pose.nx * 6.0f, g_pose.z + g_pose.nz * 6.0f);
+            Txt(dl, g_f.small, g_f.smallPx, ax + 34 * u, ay + 20 * u, where.empty() ? (dir < 0 ? "Turn left" : dir > 0 ? "Turn right" : "Continue") : where.c_str(),
+                U8(kWhite, 0.8f));
+        }
+        // Top right: the game's clock.
+        Txt(dl, g_f.mid, g_f.midPx, W - 26 * u, y0 + 6 * u, ClockText(TimeOfDayHour()).c_str(), U8(kWhite), 2);
+
+        // Bottom right of centre: the trip card.
+        {
+            const float cx0 = W * 0.565f, cx1 = W * 0.80f, cy1 = H - 22 * u, cy0 = cy1 - 96 * u;
+            dl->AddRectFilled(ImVec2(cx0, cy0), ImVec2(cx1, cy1), UiCol(0, 0, 0, 0.52f), 14 * u);
+            const float px = cx0 + 14 * u, pr = cx1 - 14 * u;
+            const float eta = g_ad.etaSeconds >= 0.0f ? g_ad.etaSeconds : -1.0f;
+            const std::string arr = eta >= 0.0f ? ClockText(TimeOfDayHour() + eta / 3600.0f) : std::string("--");
+            Txt(dl, g_f.label, g_f.labelPx, px, cy0 + 17 * u, arr.c_str(), U8(kWhite));
+            char rt[48];
+            const float km = g_ad.remainingBlocks >= 0.0f ? g_ad.remainingBlocks * kCityMapMetresPerBlock / 1000.0f : 0.0f;
+            if (g_ad.state == AdState::Arrived) snprintf(rt, sizeof rt, "Arrived");
+            else snprintf(rt, sizeof rt, "%d min   %.1f km", eta >= 0 ? static_cast<int>(std::ceil(eta / 60.0f)) : 0, km);
+            Txt(dl, g_f.label, g_f.labelPx, pr, cy0 + 17 * u, rt, U8(kWhite), 2);
+            std::string dest = g_ad.haveDest ? DistrictName(g_ad.destX, g_ad.destZ) : std::string();
+            if (dest.empty() && g_ad.haveDest) { char b[40]; snprintf(b, sizeof b, "Destination %.0f, %.0f", g_ad.destX, static_cast<float>(gta2::kMapHeight) - g_ad.destZ); dest = b; }
+            Txt(dl, g_f.small, g_f.smallPx, px, cy0 + 37 * u, dest.c_str(), U8(kWhite, 0.85f));
+            // progress
+            const float frac = g_tripStart > 0.0f && g_ad.remainingBlocks >= 0.0f ? Clamp01(1.0f - g_ad.remainingBlocks / g_tripStart) : 0.0f;
+            const float ly = cy0 + 52 * u;
+            dl->AddLine(ImVec2(px, ly), ImVec2(pr, ly), UiCol(255, 255, 255, 0.25f), 2.0f * u);
+            dl->AddLine(ImVec2(px, ly), ImVec2(px + (pr - px) * frac, ly), UiRgb(kMint), 2.0f * u);
+            dl->AddCircleFilled(ImVec2(px + (pr - px) * frac, ly), 3.5f * u, UiRgb(kMint), 12);
+            dl->AddLine(ImVec2(cx0, ly + 10 * u), ImVec2(cx1, ly + 10 * u), UiCol(255, 255, 255, 0.10f), 1.0f);
+            const float by = cy1 - 17 * u;
+            Txt(dl, g_f.label, g_f.labelPx, (cx0 + cx1) * 0.5f - 8 * u, by, "End Trip", U8(kWhite), 1, false);
+            const float kx = (cx0 + cx1) * 0.5f + TextW(g_f.label, g_f.labelPx, "End Trip") * 0.5f + 2 * u;
+            dl->AddRect(ImVec2(kx, by - 8 * u), ImVec2(kx + 16 * u, by + 8 * u), UiCol(255, 255, 255, 0.6f), 4 * u, 0, 1.0f);
+            Txt(dl, g_f.caps, g_f.capsPx * 1.1f, kx + 8 * u, by, "J", U8(kWhite, 0.85f), 1, false);
+        }
+
+        // Bottom left: the BADAS panel.
+        {
+            const float bw = 316 * u, bh = 124 * u;
+            const ImVec2 a(22 * u, H - 22 * u - bh), b(a.x + bw, a.y + bh);
+            Panel(dl, a, b, 1.0f);
+            // the risk gauge
+            const ImVec2 gc(a.x + 54 * u, a.y + 54 * u);
+            const float R = 33 * u, a0 = kPi * 0.75f, span = kPi * 1.5f;
+            dl->PathArcTo(gc, R, a0, a0 + span, 40);
+            dl->PathStroke(U8(kBorder), 0, 5.0f * u);
+            const float fr = g_badasOnline ? Clamp01(g_riskShown) : 0.0f;
+            if (fr > 0.005f) { dl->PathArcTo(gc, R, a0, a0 + span * fr, 40); dl->PathStroke(UiRgb(rc), 0, 5.0f * u); }
+            {   // the alert threshold tick
+                const float ta = a0 + span * g_cfg.alertThreshold;
+                dl->AddLine(ImVec2(gc.x + std::cos(ta) * (R - 6 * u), gc.y + std::sin(ta) * (R - 6 * u)), ImVec2(gc.x + std::cos(ta) * (R + 6 * u), gc.y + std::sin(ta) * (R + 6 * u)),
+                            U8(kWhite, 0.85f), 1.5f * u);
             }
-        }
-        // row 3: the risk meter, or BADAS offline
-        ry = y0 + 77 * u;
-        if (g_badasOnline) {
-            Txt(dl, g_f.small, g_f.smallPx, px, ry - 9 * u, "COLLISION RISK", UiCol(190, 196, 204, 0.9f));
             char pc[16];
-            snprintf(pc, sizeof pc, "%.0f%%", g_riskShown * 100.0f);
-            Txt(dl, g_f.small, g_f.smallPx, pr, ry - 9 * u, pc, UiRgb(Pale(rc, 0.25f)), 2);
-            const float bx0 = px, bx1 = pr, by0 = ry, by1 = ry + 7 * u;
-            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), UiCol(255, 255, 255, 0.10f), 3 * u);
-            // the gradient up to the shown risk, in small cells so the ramp reads
-            const int cells = 40;
-            const float fill = Clamp01(g_riskShown);
-            for (int i = 0; i < cells; ++i) {
-                const float a0 = static_cast<float>(i) / cells, a1 = static_cast<float>(i + 1) / cells;
-                if (a0 >= fill) break;
-                const float xa = bx0 + (bx1 - bx0) * a0, xb = bx0 + (bx1 - bx0) * (std::min)(a1, fill);
-                dl->AddRectFilled(ImVec2(xa, by0), ImVec2(xb + 0.5f, by1), UiRgb(RiskColour(a1), 0.95f));
+            snprintf(pc, sizeof pc, g_badasOnline ? "%.0f" : "--", fr * 100.0f);
+            Txt(dl, g_f.big, g_f.bigPx * 0.9f, gc.x, gc.y - 2 * u, pc, UiRgb(g_badasOnline ? rc : Rgb{0.5f, 0.55f, 0.6f}), 1, false);
+            Caps(dl, gc.x, gc.y + 17 * u, "RISK %", U8(kLabel), 1);
+            // predicted intent
+            const float ix = a.x + 106 * u;
+            Caps(dl, ix, a.y + 18 * u, "PREDICTED INTENT", U8(kLabel));
+            if (g_badasOnline) {
+                const C8 violet = {167, 139, 250};
+                TurnArrow(dl, ImVec2(ix + 8 * u, a.y + 42 * u), 15 * u, g_intentTurn, U8(violet), 2.2f * u);
+                Txt(dl, g_f.mid, g_f.midPx, ix + 22 * u, a.y + 41 * u, g_intentTurn < 0 ? "Turn left" : g_intentTurn > 0 ? "Turn right" : "Straight", U8(violet));
+                const bool brake = g_intentSpeed < 0 || g_ad.state == AdState::Braking;
+                const C8 sc = brake ? C8{245, 158, 11} : (g_intentSpeed > 0 ? C8{52, 211, 153} : kLabel);
+                if (g_intentSpeed != 0 || brake) Chevrons2(dl, ix + 6 * u, a.y + 64 * u, 9 * u, !brake, U8(sc));
+                Txt(dl, g_f.small, g_f.smallPx, ix + 16 * u, a.y + 64 * u, brake ? "Braking" : g_intentSpeed > 0 ? "Accelerate" : "Cruise", U8(sc));
+                char ac[24];
+                snprintf(ac, sizeof ac, "%+.1f m/s2", g_intentAccel);
+                dl->AddText(g_f.mono, g_f.monoPx, ImVec2(ix + 16 * u, a.y + 74 * u), U8(kLabel), ac);
+            } else {
+                const float pa = 0.75f + 0.25f * std::sin(t * 3.0f);
+                Txt(dl, g_f.label, g_f.labelPx, ix, a.y + 44 * u, "BADAS OFFLINE", UiCol(245, 158, 11, pa));
             }
-            // the alert threshold
-            const float tx = bx0 + (bx1 - bx0) * g_cfg.alertThreshold;
-            dl->AddLine(ImVec2(tx, by0 - 3 * u), ImVec2(tx, by1 + 3 * u), UiCol(255, 255, 255, 0.95f), 1.6f * u);
-            if (g_alertShown > 0.05f) {
-                dl->AddRect(ImVec2(bx0 - 2 * u, by0 - 2 * u), ImVec2(bx1 + 2 * u, by1 + 2 * u), UiCol(255, 60, 50, g_alertShown * (0.6f + 0.4f * std::sin(t * 12.0f))), 4 * u, 0, 1.5f * u);
+            // collision risk: the last 10 s, the threshold line
+            const float sx0 = a.x + 214 * u, sx1 = b.x - 16 * u, sy0 = a.y + 30 * u, sy1 = a.y + 84 * u;
+            Caps(dl, sx0, a.y + 18 * u, "COLLISION RISK", U8(kLabel));
+            dl->AddRectFilled(ImVec2(sx0, sy0), ImVec2(sx1, sy1), U8(kPanel2), 6 * u);
+            const float ty = sy1 - (sy1 - sy0) * g_cfg.alertThreshold;
+            for (float x = sx0 + 2 * u; x < sx1 - 2 * u; x += 6 * u) dl->AddLine(ImVec2(x, ty), ImVec2((std::min)(x + 3 * u, sx1 - 2 * u), ty), UiCol(239, 68, 68, 0.7f), 1.0f);
+            ImVec2 pts[100];
+            for (int i = 0; i < 100; ++i) {
+                const float v = Clamp01(g_riskHist[(g_riskHistAt + i) % 100]);
+                pts[i] = ImVec2(sx0 + (sx1 - sx0) * i / 99.0f, sy1 - 2 * u - (sy1 - sy0 - 4 * u) * v);
             }
-        } else {
-            const float a = 0.75f + 0.25f * std::sin(t * 3.0f);
-            dl->AddCircleFilled(ImVec2(px + 4 * u, ry + 2 * u), 3.5f * u, UiCol(255, 170, 40, a), 12);
-            Txt(dl, g_f.label, g_f.labelPx, px + 13 * u, ry + 2 * u, "BADAS OFFLINE", UiCol(255, 190, 80, a));
+            dl->AddPolyline(pts, 100, UiRgb(rc), 0, 1.6f * u);
+            // footer
+            dl->AddLine(ImVec2(a.x + 14 * u, b.y - 22 * u), ImVec2(b.x - 14 * u, b.y - 22 * u), U8(kBorder), 1.0f);
+            dl->AddText(g_f.mono, g_f.monoPx, ImVec2(a.x + 14 * u, b.y - 16 * u), U8(kLabel), "BADAS - collision anticipation");
+            const char* st = AdStateName(g_ad.state);
+            dl->AddText(g_f.mono, g_f.monoPx, ImVec2(b.x - 14 * u - g_f.mono->CalcTextSizeA(g_f.monoPx, FLT_MAX, 0, st).x, b.y - 16 * u),
+                        g_ad.state == AdState::Braking ? UiCol(239, 68, 68) : UiRgb(kMint), st);
         }
-        // row 4: the credit
-        Txt(dl, g_f.small, g_f.smallPx * 0.95f, pr, y1 - 10 * u, "Powered by BADAS", UiCol(170, 178, 190, 0.75f), 2, false);
+    } else if (g_cfg.hud) {
+        // The classic view: a compact BADAS line, bottom right.
+        char line[64];
+        snprintf(line, sizeof line, "AUTO DRIVE  %s   RISK %s", AdStateName(g_ad.state), g_badasOnline ? "" : "OFFLINE");
+        const float w = TextW(g_f.label, g_f.labelPx, line) + 60 * u;
+        const ImVec2 a(W - 22 * u - w, H - 22 * u - 30 * u), b(W - 22 * u, H - 22 * u);
+        Panel(dl, a, b, 1.0f);
+        Txt(dl, g_f.label, g_f.labelPx, a.x + 14 * u, (a.y + b.y) * 0.5f, line, U8(kWhite));
+        if (g_badasOnline) { char pc[8]; snprintf(pc, sizeof pc, "%.0f%%", g_riskShown * 100); Txt(dl, g_f.label, g_f.labelPx, b.x - 14 * u, (a.y + b.y) * 0.5f, pc, UiRgb(rc), 2); }
     }
 
     // The camera shot's name, for two seconds after a change.
     if (now - g_camToastAt < 2.2 && g_camMode >= 0) {
         const float a = Clamp01(static_cast<float>(2.2 - (now - g_camToastAt)) / 0.4f);
         char s[48];
-        snprintf(s, sizeof s, "CAMERA: %s", kShotNames[g_camMode]);
-        const float tw = TextW(g_f.label, g_f.labelPx, s);
-        const float cx = W * 0.5f, cy = H - 40 * u;
-        dl->AddRectFilled(ImVec2(cx - tw * 0.5f - 12 * u, cy - 11 * u), ImVec2(cx + tw * 0.5f + 12 * u, cy + 11 * u), UiCol(10, 14, 22, 0.7f * a), 11 * u);
-        Txt(dl, g_f.label, g_f.labelPx, cx, cy, s, UiCol(244, 240, 228, a), 1);
+        snprintf(s, sizeof s, "CAMERA  %s", kShotNames[g_camMode]);
+        const float cx = W * 0.5f, cy = H * 0.62f;
+        const float tw = TextW(g_f.caps, g_f.capsPx, s) + 30 * u;
+        dl->AddRectFilled(ImVec2(cx - tw * 0.5f - 8 * u, cy - 12 * u), ImVec2(cx + tw * 0.5f + 8 * u, cy + 12 * u), U8(kPanel, 0.8f * a), 12 * u);
+        Caps(dl, cx, cy, s, U8(kWhite, a), 1);
     }
 
     ImGui::EndFrame();
@@ -2060,7 +2132,7 @@ bool AdVizCamera(const PlayerState& player, gta2::Camera* camera, float dt) {
     // the car's frame, its heading smoothed (no shake from the game's step)
     const float hd = std::atan2(g_pose.nz, g_pose.nx);
     if (!g_camHeadingInit) { g_camHeading = hd; g_camHeadingInit = true; g_camDist = 1.0f; }
-    g_camHeading += WrapPi(hd - g_camHeading) * (1.0f - std::exp(-dt / 0.35f));
+    g_camHeading += WrapPi(hd - g_camHeading) * (1.0f - std::exp(-dt / 0.55f));   // a gentle lag on turns
     // which shot
     int wantShot = g_camMode >= 2 ? g_camMode : g_shot;
     if (g_camMode == 1) {
