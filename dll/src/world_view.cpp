@@ -4174,6 +4174,7 @@ void WorldView::GhostStreetFrame() {
 // after. Never on the Remix device (the sprite pass submits Remix API instances: a second pass would put every car
 // in the path-traced scene twice): there the link downsamples the main view in first person instead.
 void WorldView::BadasDashcamPass() {
+    gta2dx9::BadasSetAutoDrive(AutoDriveActive());   // the link runs while Auto Drive drives (or brakes), or with badas=1
     const PlayerState& p = g_viewPlayer;
     gta2dx9::BadasCar car;
     car.valid = worldUploaded_ && p.valid && p.inVehicle && !p.train && p.facingKnown && p.vehicle;
