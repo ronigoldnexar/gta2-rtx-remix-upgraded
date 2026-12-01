@@ -6,10 +6,8 @@
 //     with their probabilities and the best mode, a long-horizon ego path and the metres a block.
 //     Until that header is in the tree this file carries the struct and a synthetic stand-in
 //     (GTA2DX9_BADAS_MOCK=1), so the picture can be built and judged first.
-//   auto_drive.h (agent A): the Auto Drive state, the destination, the distance and the planned
-//     route. Until it is in the tree the CITYMAP waypoint route stands in, and Auto Drive counts
-//     as driving whenever the player is at the wheel with GTA2DX9_AUTO_DRIVE_MOCK=1 (or
-//     [auto_drive] viz_mock_drive=1).
+//   auto_drive.h: the Auto Drive state (AutoDrive()), the destination, the distance, the speed, what
+//     holds the car, and the route still ahead (AutoDriveRoute()).
 //
 // The two renderers:
 //   - plain Direct3D 9: blended, depth-tested world geometry (a soft additive glow under a core
@@ -64,12 +62,7 @@ struct BadasOutput {
 #endif
 
 // ---- inputs: Auto Drive (agent A) -----------------------------------------------------------
-#if __has_include("auto_drive.h")
 #include "auto_drive.h"
-#define AD_VIZ_AUTO_DRIVE 1
-#else
-#define AD_VIZ_AUTO_DRIVE 0
-#endif
 
 namespace gta2dx9 {
 namespace {
@@ -130,7 +123,6 @@ struct Config {
     bool remixTex = true;     // viz_remix_tex (dev): the materials carry a white albedo texture and the draw call's alpha state
     bool remixMesh = true;    // viz_remix_mesh (dev): 1 one still mesh per layer; 0 an instance per segment (smeared by RR)
     int remixFill = 3;        // viz_remix_fill: 0 rails only; n: a dim solid fill between them, n brightness steps below the rails
-    bool mockDrive = false;   // viz_mock_drive (dev): Auto Drive counts as on at the wheel (until auto_drive.h)
     bool screenFallback = false;   // viz_screen (dev): draw the ribbon in screen space (as without Remix instances)
     float alertThreshold = 0.75f;  // the BADAS alert threshold (calibration.json: smoothed >= 0.75)
 };
@@ -167,22 +159,20 @@ void ReadConfig() {
         c.remixTest = I("viz_remix_test", 0) != 0;
         c.remixState = (std::max)(0, (std::min)(2, I("viz_remix_state", 2)));
         c.remixLift = (std::max)(0, (std::min)(500, I("viz_remix_lift_milli", 80))) / 1000.0f;
-        c.mockDrive = I("viz_mock_drive", 0) != 0;
         c.screenFallback = I("viz_screen", 0) != 0;
     }
     int e = 0;
     if (EnvInt("GTA2DX9_AD_VIZ", &e)) c.viz = e != 0;
-    if (EnvInt("GTA2DX9_AUTO_DRIVE_MOCK", &e) && e) c.mockDrive = true;
     if (!g_cfgLogged && EnvInt("GTA2DX9_AD_CAM", &e)) c.camera = (std::max)(0, (std::min)(6, e));
     if (EnvInt("GTA2DX9_AD_VIZ_SCREEN", &e)) c.screenFallback = e != 0;
     g_cfg = c;
     if (!g_cfgLogged) {
         g_cfgLogged = true;
         Log("ad viz: viz %d ribbon %d modes %d long %d route %d hazard %d hud %d classic %d camera %d (key 0x%02X, %.0f s shots), "
-            "remix emission %d%%, mock drive %d, BADAS link %s, auto drive %s",
+            "remix emission %d%%, BADAS link %s, auto drive %s",
             c.viz, c.ribbon, c.modes, c.longPath, c.route, c.hazard, c.hud, c.classic, c.camera, c.cameraKey, c.shotSeconds,
-            c.remixPct, c.mockDrive, AD_VIZ_BADAS_LINK ? "badas_link.h" : "stand-in (GTA2DX9_BADAS_MOCK)",
-            AD_VIZ_AUTO_DRIVE ? "auto_drive.h" : "stand-in (citymap route)");
+            c.remixPct, AD_VIZ_BADAS_LINK ? "badas_link.h" : "stand-in (GTA2DX9_BADAS_MOCK)",
+            "auto_drive.h");
     }
 }
 
@@ -504,7 +494,6 @@ void ReadInputs() {
 
     // Auto Drive
     AdInfo ad;
-#if AD_VIZ_AUTO_DRIVE
     {
         const AutoDriveState& st = AutoDrive();
         switch (st.mode) {
@@ -531,29 +520,6 @@ void ReadInputs() {
                     ad.routeZ.push_back(static_cast<float>(gta2::kMapHeight) - ys[i]);
                 }
             }
-        }
-    }
-    if (ad.state == AdState::Off && g_cfg.mockDrive && g_pose.valid) {
-#else
-    if (g_cfg.mockDrive && g_pose.valid) {
-#endif
-        ad.state = AdState::Driving;
-        CityMapGuide guide;
-        if (CityMapGuideNow(&guide)) {
-            ad.haveDest = true;
-            ad.destX = guide.wayX;
-            ad.destZ = static_cast<float>(gta2::kMapHeight) - guide.wayY;
-            ad.remainingBlocks = guide.remainingBlocks;
-            for (size_t i = 0; i < guide.lineX.size(); ++i) {
-                ad.routeX.push_back(guide.lineX[i]);
-                ad.routeZ.push_back(static_cast<float>(gta2::kMapHeight) - guide.lineY[i]);
-            }
-            if (guide.arrived) ad.state = AdState::Arrived;
-        }
-        if (ad.state == AdState::Driving && g_badasOnline && g_cur.alert && g_speedBps > 0.3f) ad.state = AdState::Braking;
-        if (ad.remainingBlocks > 0.0f) {
-            const float v = (std::max)(1.5f, g_speedBps);
-            ad.etaSeconds = ad.remainingBlocks / v;
         }
     }
     // The route ahead in the game's frame, a point a block, every half second (scripted drivers steer by it:
@@ -1188,7 +1154,7 @@ RemixPiece* Piece(int pal, int level) {
     if (p.mesh || p.failed) return p.mesh ? &p : nullptr;
     p.failed = true;
     const Rgb c = PaletteColour(pal);
-    static const float kI[kLevels] = {12.0f, 6.0f, 3.0f, 1.6f, 0.8f, 0.4f, 0.2f};
+    static const float kI[kLevels] = {4.0f, 2.0f, 1.0f, 0.5f, 0.25f, 0.12f, 0.06f};   // rn8: 3x this read white at night
     remixapi_MaterialInfoOpaqueEXT op = {};
     op.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
     op.albedoConstant = {c.r * 0.2f, c.g * 0.2f, c.b * 0.2f};
