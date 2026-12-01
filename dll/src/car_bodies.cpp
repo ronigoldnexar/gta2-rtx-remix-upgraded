@@ -2801,6 +2801,9 @@ bool WearMayShow(const Model* const* copies, size_t n, uint32_t frame) {
     for (size_t i = 0; i < n; ++i) if (copies[i] && CarGlassSplitPending(*copies[i])) return false;
     if (frame != g_wearShowFrame) { g_wearShowFrame = frame; g_wearBuffersLeft = kWearBuffersPerFrame; }
     if (g_wearBuffersLeft <= 0 || !g_device) return false;
+    // QA5090-HITCH3: and its textures (a door split's generated door card: 45-50 ms at its first draw on Tokyo)
+    for (size_t i = 0; i < n; ++i)
+        if (copies[i] && ModelPrepareOneTexture(g_device, *copies[i])) { --g_wearBuffersLeft; return false; }
     for (size_t i = 0; i < n; ++i) {
         if (!copies[i]) continue;
         int made = 0;
@@ -2816,6 +2819,66 @@ bool WearMayShow(const Model* const* copies, size_t n, uint32_t frame) {
     return true;
 }
 bool WearMayShow(std::initializer_list<const Model*> copies, uint32_t frame) { return WearMayShow(copies.begin(), copies.size(), frame); }
+
+// QA5090-HITCH3: a car model's first draw made its textures and its vertex and index buffers in that frame: 056_taxi
+// 137 ms (21 meshes, buffers 128 ms) in r100 storm_night, four to seven first draws in one frame after a warp 136-235 ms
+// (storm_warps, soak A/B), because the warm-up (cars are its last group) had not reached them. A base model now goes
+// on screen once all of them exist, made here within kModelFirstUseMsPerFrame a frame (at least one item a frame, shared by
+// every car of the frame); until then the car is drawn from its sprite body if that exists, else not at all (a few
+// frames at its first sight). The model is also moved to
+// the front of the warm-up. The player's own or driven car is never held (it is made at once, as before).
+constexpr int kHullReadWait = 20;   // frames a held car waits for the texture reader before its files are read here
+std::unordered_set<const Model*> g_hullShown;
+int g_hullHeld = 0;
+std::unordered_map<const Model*, int> g_hullWait;   // models held, frames so far
+void HullReleaseDevice() { g_hullShown.clear(); g_hullWait.clear(); }
+bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, bool own) {
+    if (g_hullShown.count(&model)) return true;
+    if (!device) return true;
+    const double budget = ModelFirstUseLeft(frame);   // QA5090-HITCH4: shared with the pedestrian figures
+    int& waited = g_hullWait[&model];
+    if (!own && budget <= 0.0) {   // the frame's budget spent by the cars before it: next frame
+        if (waited++ == 0) ModelsWarmFirst(&model);
+        return false;
+    }
+    const double t0 = CarNowMs();
+    bool ready = false;
+    int texMade = 0, bufMade = 0;
+    for (int items = 0; items < 512; ++items) {   // (a cap: a texture the store cannot make is asked for again)
+        // textures first (one at a time; a file the reader thread has not brought yet is read here only after
+        // kHullReadWait frames, or at once for the player's car), then the buffers (one mesh at a time)
+        const int tex = own || waited >= kHullReadWait ? (ModelPrepareOneTexture(device, model) ? 1 : 0)
+                                                       : ModelPrepareOneTextureRead(device, model);
+        if (tex == 1) ++texMade;
+        if (tex != 1) {   // every texture made, or the rest waiting on the reader: the buffers (meanwhile)
+            int made = 0;
+            const bool buffers = ModelPrepareBuffers(device, model, 1, &made);
+            bufMade += made;
+            if (buffers && tex == 0) { ready = true; break; }
+            if (buffers) break;   // only the reader's files left
+        }
+        if (!own && CarNowMs() - t0 >= budget) break;
+    }
+    const double spent = CarNowMs() - t0;
+    ModelFirstUseSpend(spent);
+    if (spent > 12.0) {
+        static int slow = 0;
+        if (slow++ < 40) Log("car bodies: %s%s: %d textures and %d mesh buffers made in %.1f ms in one frame%s", model.name.c_str(),
+                             own ? " (the player's car, made at once)" : "", texMade, bufMade, spent, ready ? "" : ", not ready yet");
+    }
+    if (!ready) {
+        if (waited++ == 0) ModelsWarmFirst(&model);
+        return false;
+    }
+    if (waited) {
+        static int logged = 0;
+        if (logged++ < 40) Log("car bodies: %s made ready over %d frame(s) before its first draw (drawn from its sprite meanwhile)", model.name.c_str(), waited);
+        ++g_hullHeld;
+    }
+    g_hullWait.erase(&model);
+    g_hullShown.insert(&model);
+    return true;
+}
 uint32_t g_wearFrame = 0;   // the cars stage's frame, for WearMayShow
 
 void WearEvictIdle(uint32_t frame) {
@@ -4406,6 +4469,7 @@ void CarBodiesSetLamps(int mode, bool dark) {
 void CullVerifyRelease();   // FIX-PERF-7 (below)
 void CarBodiesReleaseDevice() {
     CullVerifyRelease();   // FIX-PERF-7
+    HullReleaseDevice();
     CabInteriorReleaseDevice();
     BonnetTextureRelease();
     CarGlassReleaseDevice();
@@ -4742,7 +4806,9 @@ void CarBodiesDraw(IDirect3DDevice9* device, const std::vector<CarBodyUse>& cars
     }
     if (cars.empty()) return;
     if (g_device != device) {
-        CarBodiesReleaseDevice();
+        // QA5090-HITCH3: only a real device change. The first frame with cars (g_device still null) released
+        // everything made ahead for the cars (the car glass's Remix splits and static buffers among it).
+        if (g_device) CarBodiesReleaseDevice();
         g_device = device;
     }
     // Lit, so the body has shape: one sun from high in front and to the side,
@@ -5345,7 +5411,16 @@ void CarBodiesDraw(IDirect3DDevice9* device, const std::vector<CarBodyUse>& cars
         const double tIdent = CarNowMs();
         const IdentityRecord& ident = IdentityForVehicle(use.object, vref, use.driven);
         g_carParts[kPartIdentity] += CarNowMs() - tIdent;
-        if (const Model* model = ident.model) {
+        const Model* identModel = ident.model;
+        // QA5090-HITCH3: not on screen until its textures and buffers exist. Meanwhile (1-3 frames on Tokyo) it is
+        // drawn from its sprite body when that is already built; one not built yet is not built for this (on Tokyo a
+        // sprite body's first build and draw cost 20-120 ms, as much as the model it stands in for): the car shows a
+        // frame or two later instead.
+        if (identModel && !viewCulled && !HullMayShow(device, *identModel, frame, use.own || use.driven)) {
+            identModel = nullptr;
+            if (!b->meshBuilt || !b->vb) continue;
+        }
+        if (const Model* model = identModel) {
             const float modelLen = (std::max)(model->Length(), 0.01f), modelWid = (std::max)(model->Width(), 0.01f);
             const bool sideways = modelWid > modelLen * 1.3f;   // modelled along x rather than z
             const float along = sideways ? modelWid : modelLen, across = sideways ? modelLen : modelWid;

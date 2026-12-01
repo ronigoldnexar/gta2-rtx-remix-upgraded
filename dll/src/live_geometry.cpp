@@ -779,6 +779,10 @@ void SetPedFigures(bool on) { g_pedFigures = on; }
 bool PedFigures() { return g_pedFigures; }
 namespace { bool g_groundModels = false; }
 void SetGroundModels(bool on) { g_groundModels = on; }
+// VREG-MAILBOX: how far the facade kit stands out of the walls at street level (plinth 0.185, piers 0.195;
+// 0 without the kit). The props set against a building keep their back this far off the map's wall.
+namespace { float g_wallPropClear = 0.0f; }
+void SetWallPropClearance(float depth) { g_wallPropClear = (std::max)(0.0f, depth); }
 // FIX-FP-ENTRY: from his eyes (plain renderer, figures on) his sprite is kept, never drawn, so his
 // boarding plan runs and the first-person eye can ride it (view_modes, BoardingPlayerEye).
 // GTA2DX9_FP_BOARD_EYE=0 turns it off (A/B).
@@ -5445,8 +5449,9 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
     static int s_placedKey[3] = {-100000, -100000, -100000};
     const int placedKey[3] = {static_cast<int>(std::floor(eye.x)), static_cast<int>(std::floor(eye.z)),
                               static_cast<int>(std::floor(eye.y))};
+    static float s_placedClear = -1.0f;   // the wall clearance the cache was placed with (a level load may change it)
     if (s_placedMap == map && placedKey[0] == s_placedKey[0] && placedKey[1] == s_placedKey[1] &&
-        placedKey[2] == s_placedKey[2]) {
+        placedKey[2] == s_placedKey[2] && s_placedClear == g_wallPropClear) {
         placed = s_placedCache;
         for (Placed& p : placed) {
             const float dx = p.x - eye.x, dz = p.z - eye.z;
@@ -5734,6 +5739,18 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
                     ox = wallDx * 0.40f;
                     oz = wallDz * 0.40f;
                 }
+                if (g_wallPropClear > 0.0f) {
+                    // VREG-MAILBOX (vreg m37_street): with the facade kit on, the wall's plinth and piers stand up to
+                    // ~0.2 block proud of the map's wall, and a prop set against the map's wall (the mailbox 0.10 off
+                    // it) was swallowed by the kit, only a sliver of its door showing. Its back now keeps clear of
+                    // the kit. The mailbox's back is its +z (yaw above); the others are taken round.
+                    const float back = model == mailbox ? model->boundsMax.z * scale
+                                                        : 0.5f * (std::max)(model->Width(), model->Length()) * scale;
+                    const float base = model == mailbox ? 0.40f : 0.34f;
+                    const float off = (std::min)(base, (std::max)(0.0f, 0.5f - g_wallPropClear - back));
+                    ox = wallDx * off;
+                    oz = wallDz * off;
+                }
             }
             if (!model) continue;
             float floor = static_cast<float>(topLevel);
@@ -5885,6 +5902,7 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
     s_placedCache = placed;
     s_placedMap = map;
     for (int k = 0; k < 3; ++k) s_placedKey[k] = placedKey[k];
+    s_placedClear = g_wallPropClear;
     }   // the placement scan
     // FIX-COLLISION (prop_collision.h): the props are solid for the player on foot. A bin
     // he shoved is drawn where it went; the shapes near him, those behind the camera too,
@@ -13464,6 +13482,88 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                                  sprite.texture ? static_cast<const TextureRecord*>(sprite.texture)->palette : -1, sprite.pedFrame);
             const Model* model = ident.model;
             const int remap = ident.ref.remap;
+            // QA5090-HITCH4: a person's first draw made his textures, buffers and (under Remix) his identity pair's
+            // merged tint bake in that frame: ~11 ms a new person on the 5090 (r100 median 11.6 ms over 310 first
+            // draws), 90.6 ms for one whose two texture files had not been read yet (storm_night), ~80 ms when eight
+            // came at once. Every person the game has round the player (in the picture or not, so the ones about to
+            // walk in are made ahead) is made ready here, one item at a time within the frame's first-use budget
+            // shared with the cars, under the tints and swaps his draw will use; one in the picture who is not ready is
+            // not drawn yet (held at the start of his presence fade-in, which then runs). Never the player.
+            bool figureHeld = false;
+            const float figDx = gx - g_viewEye.x, figDz = gz - g_viewEye.z;
+            const bool figInPicture = !BehindView(gx, cy, gz, 0.6f) && !OutsideViewFrustum(gx, cy, gz, 0.75f);
+            // (outside the picture only within 12 blocks: the bakes' cache keeps 256 and lets go of what has not been
+            // drawn for 3 s, so bakes made for the far crowd would only push out the near crowd's)
+            if (model && !heroFigure && streetFigures && !sprite.shadowOnly && (figInPicture || figDx * figDx + figDz * figDz < 144.0f)) {
+                // keyed by what his draw makes (avatar, head, accessories, tints, swaps), not by his record's address
+                // (a record changes in place when the game reuses a ped's slot)
+                std::string figKey;
+                {
+                    char kb[256];
+                    auto q = [](float v) { return static_cast<int>(std::lround(v * 64.0f)); };
+                    snprintf(kb, sizeof kb, "%p %p %p %p z%d %d,%d,%d %d,%d,%d %d,%d,%d t%d %d,%d,%d s%d", static_cast<const void*>(model),
+                             static_cast<const void*>(ident.headSwap), static_cast<const void*>(ident.acc[0]), static_cast<const void*>(ident.acc[1]),
+                             ident.zoned ? (ident.zoneHair ? 2 : 1) : 0, q(ident.zone[0][0]), q(ident.zone[0][1]), q(ident.zone[0][2]),
+                             q(ident.zone[1][0]), q(ident.zone[1][1]), q(ident.zone[1][2]), q(ident.zone[2][0]), q(ident.zone[2][1]), q(ident.zone[2][2]),
+                             ident.tinted ? 1 : 0, q(ident.tint[0]), q(ident.tint[1]), q(ident.tint[2]), ident.texSwaps);
+                    figKey = kb;
+                    for (int s = 0; s < ident.texSwaps && s < 5; ++s) { figKey += '|'; figKey += ident.texTo[s]; }
+                }
+                static std::set<std::string> s_figReady;
+                static std::map<std::string, int> s_figWait;
+                if (s_figReady.size() > 4096) s_figReady.clear();   // (only bounds the set: a cleared entry is checked again)
+                if (!s_figReady.count(figKey)) {
+                    const double budget = ModelFirstUseLeft(g_carFrame);
+                    int& waited = s_figWait[figKey];
+                    bool ready = false;
+                    if (budget > 0.0) {
+                        ModelSetBakeTints(IdentityBakeTints());
+                        if (ident.zoned) ModelSetZoneTints(ident.zone[0], ident.zone[1], ident.zoneHair ? ident.zone[2] : nullptr);
+                        if (ident.tinted) ModelSetPaintTint(ident.tint);
+                        ModelSetTextureSwaps(ident.texFrom, ident.texTo, ident.texSwaps);
+                        const bool force = waited >= 20;   // the reader had 20 frames: read here
+                        const Model* parts[4] = {model, ident.headSwap, ident.acc[0], ident.acc[1]};
+                        LARGE_INTEGER f, t0, t1;
+                        QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+                        double ms = 0.0;
+                        int pending = 0;
+                        for (int guard = 0; guard < 64; ++guard) {
+                            pending = 0;
+                            bool madeOne = false;
+                            for (const Model* m : parts) {
+                                if (!m) continue;
+                                const int r = ModelFigurePrepareOne(device, *m, force);
+                                if (r != 0) ++pending;
+                                if (r == 1) { madeOne = true; break; }
+                            }
+                            QueryPerformanceCounter(&t1);
+                            ms = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
+                            if (!madeOne || ms >= budget) break;
+                        }
+                        ready = pending == 0;
+                        ModelFirstUseSpend(ms);
+                        ModelSetTextureSwaps(nullptr, nullptr, 0);
+                        ModelSetPaintTint(nullptr);
+                        ModelSetZoneTints(nullptr, nullptr, nullptr);
+                        if (ms > 12.0) {
+                            static int slowLogs = 0;
+                            if (slowLogs++ < 40) Log("figures: %s made ready ahead in %.1f ms in one frame%s", model->name.c_str(), ms, ready ? "" : ", not ready yet");
+                        }
+                    }
+                    if (ready) {
+                        s_figReady.insert(figKey);
+                        if (waited) {
+                            static int heldLogs = 0;
+                            if (heldLogs++ < 40) Log("figures: %s held %d frame(s) before its first draw", model->name.c_str(), waited);
+                        }
+                        s_figWait.erase(figKey);
+                    } else {
+                        ++waited;
+                        figureHeld = figInPicture;
+                        if (s_figWait.size() > 1024) s_figWait.clear();
+                    }
+                }
+            }
             // FIX-AVATAR-IDENTITY: which avatar the player's figure wears, whenever it changes
             // (one avatar, remap 25's outfit, in every street view and run: the classic sprite's).
             if (heroFigure && model) {
@@ -13662,6 +13762,11 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                     if (a <= 0.02f) continue;
                     pedLensAlpha *= a;
                 }
+            }
+            if (figureHeld) {   // QA5090-HITCH4: not drawn until made ready; his fade-in starts when he is
+                if (presenceOn) { auto pit = s_presence.find(sprite.object); if (pit != s_presence.end()) pit->second.alpha = 0.0f; }
+                endHiddenRise();
+                continue;
             }
             ModelSetPlayerTextures(model && (sprite.shadowOnly ||
                                              (g_devTaggedThird && RemixApiAvailable() && CurrentViewMode() == ViewMode::ThirdPerson &&

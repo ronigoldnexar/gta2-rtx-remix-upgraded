@@ -53,6 +53,10 @@ struct Glass {
     // manifest's "driver_seat" frame: x from the centre line, cushion and headliner over the model's lowest point, z.
     bool hasSeat = false;
     float seat[4] = {};
+    // QA5090-HITCH3: under Remix the build sets state 2 before it splits the meshes (SplitAhead, up to 240 ms
+    // for 006_box_car); a car seen in that window took state 3 and split them again on the render thread (r100
+    // live_weather: 006_box_car_1_paint 224.5 ms). CarGlassReady waits for this flag as well.
+    std::atomic<bool> splitsReady{false};
 };
 
 std::mutex g_lock;                                   // g_models, g_stemTex, g_meshTris
@@ -131,6 +135,10 @@ const GlassSplit& SplitFor(const ModelMesh& mesh, const std::vector<uint8_t>& g)
         std::lock_guard<std::mutex> lk(g_splitLock);
         auto it = g_split.find(&mesh);
         if (it != g_split.end()) return it->second;
+    }
+    if (mesh.indices.size() < 3) {   // QA5090-HITCH3: a wheel copy's emptied meshes (nothing to split; not a render split)
+        std::lock_guard<std::mutex> lk(g_splitLock);
+        return g_split.emplace(&mesh, GlassSplit()).first->second;
     }
     const double t0 = NowMsGlass();
     GlassSplit made;
@@ -1364,6 +1372,7 @@ void Build(const Model* model, std::shared_ptr<Glass> glass) {
         SplitAhead(model, *glass);
         Log("car glass: %s: %d Remix splits made ahead on the build thread (%.1f ms)", model->name.c_str(), g_splitAhead - before, NowMsGlass() - t0);
     }
+    glass->splitsReady = true;   // QA5090-HITCH3
 }
 
 IDirect3DTexture9* MakeMask(IDirect3DDevice9* device, const std::vector<uint8_t>& g) {
@@ -1615,12 +1624,39 @@ std::mutex g_derivedBusy;   // held while a derived copy is split (CarGlassForge
 std::set<const Model*> g_derivedPending;   // QA5090-HITCH2: copies queued for their splits and not done yet (under g_jobLock)
 // A derived car copy (dent step, door or wheel split) made by car_bodies' worker: its splits on this thread, with the
 // masks of the stems it shares with its base, before its first draw asks for them on the render thread.
+std::map<const Model*, int> g_derivedRetries;   // QA5090-HITCH3: (worker thread only)
+void Requeue(const Model* derived, const Model* base);
 void SplitDerived(const Model* model) {
     std::lock_guard<std::mutex> busy(g_derivedBusy);   // (a freed copy's job is taken off the queue first: CarGlassForgetModel)
-    struct Done {   // however it ends, the copy may be shown now
+    struct Done {   // however it ends, the copy may be shown now (unless it went back on the queue)
         const Model* m;
-        ~Done() { std::lock_guard<std::mutex> jl(g_jobLock); g_derivedPending.erase(m); }
+        bool requeued = false;
+        ~Done() { if (requeued) return; std::lock_guard<std::mutex> jl(g_jobLock); g_derivedPending.erase(m); }
     } done{model};
+    // QA5090-HITCH3: the masks come from the base model's own glass record. They were looked up in g_stemGlass,
+    // which only the render thread fills, at the base's first street-view draw (CarGlassReady); a copy the worker
+    // made in the same second as the base's first draw (soak C: 068_van's wheel, door and dent copies 10 ms after it)
+    // found nothing, was marked done with no splits, was shown, and split every mesh on the render thread
+    // (068_van_4 14-18 ms, five times in soak C). While the base's masks are still being built the copy goes back on
+    // the queue right behind that build.
+    const Model* base = nullptr;
+    std::shared_ptr<Glass> baseGlass;
+    {
+        const size_t hash = model->name.find('#');
+        const std::string baseName = hash == std::string::npos ? model->name : model->name.substr(0, hash);
+        std::lock_guard<std::mutex> lk(g_lock);
+        for (auto& m : g_models)
+            if (m.first != model && m.first->name == baseName) { base = m.first; baseGlass = m.second; break; }
+    }
+    if (baseGlass) {
+        const int st = baseGlass->state.load();
+        if ((st == 0 || st == 1) && g_derivedRetries[model]++ < 200) {
+            done.requeued = true;
+            Requeue(model, base);
+            return;
+        }
+    }
+    g_derivedRetries.erase(model);
     int n = 0;
     const double t0 = NowMsGlass();
     for (const ModelMesh& mesh : model->meshes) {
@@ -1629,11 +1665,17 @@ void SplitDerived(const Model* model) {
         {
             std::lock_guard<std::mutex> lk(g_lock);
             const std::string stem = StemOf(mesh.texture);
-            auto gl = g_stemGlass.find(stem);
-            if (gl == g_stemGlass.end()) continue;
-            auto mk = gl->second->panes.find(stem);
-            if (mk == gl->second->panes.end()) continue;
-            g = &mk->second;
+            if (baseGlass && baseGlass->state.load() >= 2) {
+                auto mk = baseGlass->panes.find(stem);
+                if (mk != baseGlass->panes.end()) g = &mk->second;
+            }
+            if (!g) {
+                auto gl = g_stemGlass.find(stem);
+                if (gl == g_stemGlass.end()) continue;
+                auto mk = gl->second->panes.find(stem);
+                if (mk == gl->second->panes.end()) continue;
+                g = &mk->second;
+            }
         }
         {
             std::lock_guard<std::mutex> lk(g_splitLock);
@@ -1663,6 +1705,22 @@ void QueueBuild(const Model* base, std::shared_ptr<Glass> glass, bool urgent) {
     std::lock_guard<std::mutex> lk(g_jobLock);
     if (urgent) g_jobs.emplace_front(base, std::move(glass)); else g_jobs.emplace_back(base, std::move(glass));
     if (!g_jobThread) { g_jobThread = true; std::thread(BuildWorker).detach(); }
+    g_jobWake.notify_one();
+}
+// QA5090-HITCH3: a derived copy back on the queue right behind its base's mask build (moved to the front: a car
+// is waiting for that copy); at the back when the base's build is not queued (it is running on this thread: never).
+void Requeue(const Model* derived, const Model* base) {
+    std::lock_guard<std::mutex> lk(g_jobLock);
+    for (auto it = g_jobs.begin(); it != g_jobs.end(); ++it)
+        if (it->first == base && it->second) {
+            auto job = *it;
+            g_jobs.erase(it);
+            g_jobs.emplace_front(derived, nullptr);
+            g_jobs.push_front(job);
+            g_jobWake.notify_one();
+            return;
+        }
+    g_jobs.emplace_back(derived, nullptr);
     g_jobWake.notify_one();
 }
 // A queued model seen now: to the front.
@@ -1723,9 +1781,15 @@ bool CarGlassReady(IDirect3DDevice9* device, const Model& base) {
     if (st == 3) return true;
     if (st == 0) Hurry(&base);
     if (st != 2) return false;
+    // QA5090-HITCH3: its Remix splits still being made on the build thread: painted windows until they are.
+    if (RemixMode() && SplitOn() && !glass->splitsReady.load()) return false;
     std::lock_guard<std::mutex> lk(g_lock);
+    int madeNow = 0;
     for (auto& m : glass->masks) {
         if (!g_stemTex.count(m.first)) {
+            // QA5090-HITCH3: one mask texture a call (a model has up to 11; all in one frame cost 55-160 ms on Tokyo's
+            // plain renderer). The car keeps its painted windows until the last one is made.
+            if (madeNow++ >= 1) return false;
             IDirect3DTexture9* t = MakeMask(device, m.second);
             if (!t) return false;
             g_stemTex[m.first] = t;
@@ -1765,7 +1829,10 @@ int CarGlassMaskForTexture(const std::string& texture, std::vector<uint8_t>* out
 bool CarGlassPending(const Model& base) {
     std::lock_guard<std::mutex> lk(g_lock);
     auto it = g_models.find(&base);
-    return it == g_models.end() || (it->second->state >= 0 && it->second->state < 2);
+    if (it == g_models.end()) return true;
+    const int st = it->second->state.load();
+    // QA5090-HITCH3: and while its Remix splits are being made (CarGlassReady holds the glass until then)
+    return (st >= 0 && st < 2) || (st == 2 && RemixMode() && SplitOn() && !it->second->splitsReady.load());
 }
 
 bool CarGlassHasRear(const Model& base) {
@@ -2287,9 +2354,13 @@ void CarGlassReleaseDevice() {
     for (auto& t : g_cabinTex) if (t) { t->Release(); t = nullptr; }
     for (auto& c : g_cutIb) if (c.second.ib) c.second.ib->Release();
     g_cutIb.clear();
-    { std::lock_guard<std::mutex> sl(g_splitLock); g_split.clear(); }
+    // QA5090-HITCH3: the splits are CPU data keyed by mesh (no device object in them): kept. Clearing them here threw
+    // away every split the warm-up had made ahead (car_bodies called this at its first frame with cars, g_device
+    // still null), so each car's first street-view draw split its meshes on the render thread again (r100: 068_van_4
+    // 12-18 ms in every scenario, cg.splithere 40-118). Their static buffers go; the classic warm-up makes them again.
     for (auto& b : g_staticBufs) { if (b.second.vb) b.second.vb->Release(); if (b.second.ib) b.second.ib->Release(); }
     g_staticBufs.clear();
+    { std::lock_guard<std::mutex> sl(g_splitLock); g_aheadDone = 0; }
     g_queue.clear();
 }
 
@@ -2303,6 +2374,12 @@ void CarGlassForgetModel(const Model& model) {
         g_derivedPending.erase(&model);
     }
     std::lock_guard<std::mutex> busy(g_derivedBusy);   // one running on it: finished first (its mesh data is about to go)
+    {
+        std::lock_guard<std::mutex> jl(g_jobLock);   // QA5090-HITCH3: and the job it may have put back on the queue
+        for (auto it = g_jobs.begin(); it != g_jobs.end();) it = (it->first == &model && !it->second) ? g_jobs.erase(it) : std::next(it);
+        g_derivedPending.erase(&model);
+    }
+    g_derivedRetries.erase(&model);   // (the worker touches it only under g_derivedBusy)
     std::lock_guard<std::mutex> lk(g_lock);
     auto dropBuf = [](const void* key) {
         auto b = g_staticBufs.find(key);

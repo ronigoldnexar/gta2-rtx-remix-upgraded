@@ -247,3 +247,78 @@ passes' shading and the noon sun). Reviewed and approved by the coordinator (gat
 Goldens in force: `goldens/4b7bd2ff` (5 captures of the staged `4b7bd2ff`, 155 samples), leave-one-out
 **0 WARN/FAIL of 155**. Branches that still carry the old look (or build on a camera-modes before 7ebf9571) will FAIL
 the street-view shots against these: rebase first.
+
+## Reseed of 1 Dec 2026 (goldens `849f8a79`)
+
+The 14 Nov goldens (`4b7bd2ff`) no longer caught 3D regressions. camera-modes `849f8a79` on its own failed 28 of
+31 shots against them, so every check was red. Since 14 Nov the following have landed:
+- the lighting play look (dde1b9b3);
+- kit texture density;
+- stair railings;
+- the respect meters in the game's sprites;
+- the car and person hold-until-ready (HITCH);
+- the camera boom and near-lens fade fixes;
+- the first-person arms fixes.
+
+New set: `goldens/849f8a79`. It is **5 clean captures** of a stage built from `849f8a79`
+(`build_stage.sh`, GPUs 2/3/5/6/7), 155 samples. Leave-one-out self-check: **0 WARN/FAIL of 155**.
+`goldens/current` now points at it; `4b7bd2ff` is kept beside it.
+
+Every shot was reviewed side by side, old | new | |diff| (sheets: `out/vreg_reseed_849f8a79/cmp_*.jpg`). Most
+differences are the intended changes above:
+- finer brick and facade texture (kit density): bank, lights23, loonie, yakuza1, m37;
+- new railings on stairs and ledges: policehq, raised_w03, restart1_high;
+- shop signage and roof flags on facades;
+- the HUD's respect meters in the game's sprites, and the objective chevron (every street shot);
+- a phone box faded at the lens in `spawn_third`, whose camera framing also moved with the boom changes.
+
+`spawn_classic` differs only in the walking people's animation frames.
+
+**Changes that look like regressions, not intended fixes. These are baked into the new goldens, so each one
+should be confirmed or fixed:**
+1. **Green-yellow band on the horizon** (`raised_w03_chase`, `raised_w03_street`). Where 14 Nov had a pale sky
+   haze, a saturated green-yellow strip now sits along the far horizon. Likely the dde1b9b3 lighting look's
+   fog/sky colour at distance.
+2. **People and cars missing right after a warp** (`cityinfo_chase`, `cityinfo_street`: the pedestrians on the
+   pavement; `restart1_high`: the taxi on the road). They were drawn on 14 Nov and are absent in all 5 new
+   captures. Consistent with the hold-until-ready (QA5090-HITCH4) keeping figures and cars back for longer than
+   the shot's settle time. A visible pop-in after a warp or respawn.
+3. **First-person fists out of frame** (`spawn_first`). On 14 Nov the fists were raised in view; now only the
+   knuckles show at the bottom edge. Check the FIX-FP-ARMS lift (4c) against the default (day, unarmed) pose.
+4. **A tall flat teal wall** (`yakuza1_chase`) fills the right third of the frame, where 14 Nov looked past
+   the building to the street. It may be a kit facade placed at the wrong height or on the wrong side of the
+   block.
+5. **A grey box on a roof** (`cityinfo_high`): the info building's teal roof has a flat grey block on it.
+   It may be a kit rooftop piece with no texture.
+6. **A street prop missing** (`m37_street`): the blue mailbox at the foot of the wall is not drawn (props
+   hold-until-ready, or the prop set).
+7. **The mini-map at m37 draws something else** (`m37_*`). The warp landed on the same spot both times (8.5,
+   70.95, level 4, from `vreg.jsonl`), but the disc now shows a dark block where 14 Nov showed the road. This is
+   at the map's west edge. It is in the HUD only, not the 3D view.
+
+### Follow-up of 1 Dec: items 1, 6 and 7
+
+A/B captures of only the `raised_w03` and `m37` points (`VREG_SHOTS=out/vreg3_shots.json`): before = the `849f8a79`
+stage (`out/vreg3_before`), after = `1fea8ce4` (`out/vreg3_after`, side-by-side crops `cmp_haze_chase.png`,
+`cmp_haze_street.png`, `cmp_mailbox.png`, before on top).
+
+1. **Green-yellow horizon band: a bug, fixed (VREG-HAZE, e06638b6).** Not a sunset look: the clock is held at
+   12:30. Not dde1b9b3 either. The DISTRICTS grade multiplies the fog and horizon colours per district
+   (`wil.dstyle`: `downtown_corporate` fog 0.9 0.97 1.1, `downtown_core` 1.08). The noon haze's blue is 0.93, and
+   0.93 x 1.1 = 1.02 -> 261, which `D3DCOLOR_XRGB` masks to 5: `D3DRS_FOGCOLOR` became yellow-green and the far city
+   faded into it (a far pixel (146,197,3) before, (147,199,241) after). The fog colour and the ambient are now packed
+   saturated, and the graded fog and horizon clamped to 1. After: the pale haze of the 14 Nov goldens.
+6. **The m37 mailbox: a bug, fixed (VREG-MAILBOX, 1fea8ce4).** The prop is still placed (`DrawProps`' wall rule, 0.40
+   toward the wall, its back ~0.10 off the map's wall). The facade kit (on by default since 42a4acdf) stands that wall's
+   plinth and piers 0.185-0.195 proud, so the kit hid the mailbox and left a sliver of its door. With the kit stream
+   loaded, wall props (mailbox, bin, bench, hydrant) keep their back 0.20 off the map's wall. After: the mailbox stands
+   in front of the wall again.
+7. **The m37 mini-map: intended, no change.** The disc's content is the same map. The old disc turned 36 deg
+   matches the new one to 0.4 grey levels (mean, ring 14-60 px round the player). The disc is heading-up by the
+   street camera's yaw (`ViewCameraAngles`). The regression camera overrides only the drawn eye, not that yaw. So the
+   disc shows the chase camera's heading under the fixed pose. Since the boom changes, that camera settles behind
+   the player after the warp (yaw 0, he faces north, his arrow points up). On 14 Nov it was 36 deg off. The "dark
+   block" at the west edge is the block west of him, which comes into the disc's left side when north is up.
+
+The goldens `849f8a79` still hold the band and the hidden mailbox: reseed `raised_w03_*` and `m37_street`
+(or the whole set) at the next reseed.

@@ -1747,6 +1747,7 @@ bool WorldView::EnsureWorldLoaded() {
         MemStatsLog("level load: wet variants", 1);
     }
     eyecol::SetWallClearance(0.0f);
+    SetWallPropClearance(0.0f);
     if (!kitStreamFile_.empty()) {
         const bool ok = renderer_.LoadKitStream(kitStreamFile_, style);
         const gta2::KitStreamStats ks = renderer_.KitStreamStatus();
@@ -1755,6 +1756,7 @@ bool WorldView::EnsureWorldLoaded() {
         MemStatsLog("level load: facade kit stream loaded", 1);
         // the street cameras keep clear of the kit too (it stands up to 0.25 out of the walls the collision knows)
         eyecol::SetWallClearance(ok ? 0.13f : 0.0f);
+        SetWallPropClearance(ok ? 0.20f : 0.0f);   // and the props set against a wall (plinth 0.185, piers 0.195)
     }
     if (game::ViewRotation() != 0xFF) {
         Log("WARNING: view rotation is %u, not the 0xFF the tile orientation assumes",
@@ -3972,6 +3974,11 @@ void WorldView::DrawSkyAndShading() {
         colours.fog = gta2::Vec3{colours.fog.x * mix(fs.x), colours.fog.y * mix(fs.y), colours.fog.z * mix(fs.z)};
         colours.horizon = gta2::Vec3{colours.horizon.x * mix(fs.x), colours.horizon.y * mix(fs.y), colours.horizon.z * mix(fs.z)};
         colours.ambient = gta2::Vec3{colours.ambient.x * mix(as.x), colours.ambient.y * mix(as.y), colours.ambient.z * mix(as.z)};
+        // VREG-HAZE: the grade may not push a channel past 1 (the corporate row's fog blue x1.1 over the noon
+        // haze's 0.93): the fog and the horizon it meets stay colours, for every consumer (sky dome, water, post).
+        auto sat = [](gta2::Vec3 c) { return gta2::Vec3{(std::min)(1.0f, c.x), (std::min)(1.0f, c.y), (std::min)(1.0f, c.z)}; };
+        colours.fog = sat(colours.fog);
+        colours.horizon = sat(colours.horizon);
     }
 
     gta2::WorldShading shading;
