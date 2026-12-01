@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "log.h"
@@ -26,6 +27,8 @@ constexpr int kHist = 64;
 HistEntry g_hist[kHist];
 int g_histN = 0;
 
+DWORD g_armCfg = 450, g_bridgeWait = 1;   // hang_arm_frames; hang_bridge_wait (0 = the FIX-HANG-2 classification only, for the A/B)
+bool g_isWine = false;   // ntdll exports wine_get_version: Wine/Proton, where the server process tree and its CPU times say nothing
 
 DWORD g_killMs = 6000, g_busyKillMs = 60000, g_lateKillMs = 10000, g_dumpMode = 1;
 DWORD g_ringProbe = 1, g_ringNudge = 1, g_ringWaitMs = 1500, g_ringNudgeMs = 24;
@@ -638,6 +641,41 @@ void PutSuspendHistory(const char* prefix) {
 }
 }  // namespace
 
+// FIX-HANG-3b: a hang_* value from the environment (GTA2DX9_<KEY>, upper case: a Proton launcher sets those more easily than a file
+// edit), else [devtools], else the same key on a line of its own anywhere in the ini (a key a script appended under the wrong
+// section header used to be ignored without a word), else the default. Allocates: Init only.
+DWORD ConfigValue(const char* key, DWORD def, const char* ini) {
+    char envName[64] = "GTA2DX9_";
+    size_t k = 8;
+    for (const char* p = key; *p && k + 1 < sizeof(envName); ++p) envName[k++] = static_cast<char>(*p >= 'a' && *p <= 'z' ? *p - 32 : *p);
+    envName[k] = 0;
+    char buf[32];
+    if (GetEnvironmentVariableA(envName, buf, sizeof(buf)) && buf[0]) return static_cast<DWORD>(strtoul(buf, nullptr, 10));
+    const UINT v = GetPrivateProfileIntA("devtools", key, 0xFFFFFFFFu, ini);
+    if (v != 0xFFFFFFFFu) return v;
+    HANDLE f = CreateFileA(ini, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return def;
+    LARGE_INTEGER size = {};
+    GetFileSizeEx(f, &size);
+    DWORD result = def;
+    if (size.QuadPart > 0 && size.QuadPart < (8 << 20)) {
+        char* text = static_cast<char*>(malloc(static_cast<size_t>(size.QuadPart) + 1));
+        DWORD got = 0;
+        if (text && ReadFile(f, text, static_cast<DWORD>(size.QuadPart), &got, nullptr)) {
+            text[got] = 0;
+            const size_t kl = strlen(key);
+            for (char* line = text; line && *line;) {
+                char* nl = strchr(line, '\n');
+                if (_strnicmp(line, key, kl) == 0 && line[kl] == '=') { result = static_cast<DWORD>(strtoul(line + kl + 1, nullptr, 10)); }
+                line = nl ? nl + 1 : nullptr;
+            }
+        }
+        free(text);
+    }
+    CloseHandle(f);
+    return result;
+}
+
 // ---- Init -------------------------------------------------------------------------------------------
 void Init() {
     g_pid = GetCurrentProcessId();
@@ -654,9 +692,11 @@ void Init() {
         strncpy(ini, g_exeDir, sizeof(ini) - 20);
         ini[sizeof(ini) - 20] = 0;
         strcat(ini, "gta2dx9.ini");
-        g_killMs = GetPrivateProfileIntA("devtools", "hang_kill_ms", 6000, ini);
-        g_busyKillMs = GetPrivateProfileIntA("devtools", "hang_busy_kill_ms", 60000, ini);
-        g_lateKillMs = GetPrivateProfileIntA("devtools", "hang_late_kill_ms", 10000, ini);
+        g_killMs = ConfigValue("hang_kill_ms", 6000, ini);
+        g_busyKillMs = ConfigValue("hang_busy_kill_ms", 60000, ini);
+        g_lateKillMs = ConfigValue("hang_late_kill_ms", 10000, ini);
+        g_armCfg = ConfigValue("hang_arm_frames", 450, ini);
+        g_bridgeWait = ConfigValue("hang_bridge_wait", 1, ini);
         g_dumpMode = GetPrivateProfileIntA("devtools", "hang_dump", 1, ini);
         g_ringProbe = GetPrivateProfileIntA("devtools", "bridge_ring_probe", 1, ini);
         g_ringNudge = GetPrivateProfileIntA("devtools", "bridge_ring_nudge", 1, ini);
@@ -666,6 +706,7 @@ void Init() {
     }
     g_mainLog = static_cast<HANDLE>(LogOsHandle());
     HMODULE nt = GetModuleHandleA("ntdll.dll");
+    g_isWine = nt && GetProcAddress(nt, "wine_get_version") != nullptr;
     if (nt) g_waitAlert = reinterpret_cast<uintptr_t>(GetProcAddress(nt, "NtWaitForAlertByThreadId"));
     if (nt) {
         const char* names[5] = {"NtWaitForSingleObject", "NtWaitForMultipleObjects", "NtDelayExecution", "NtSignalAndWaitForSingleObject", "NtWaitForMultipleObjects32"};
@@ -679,8 +720,8 @@ void Init() {
     PrepareDumper();
     g_trampResume = HookStub("NtResumeThread", reinterpret_cast<void*>(&HookResume), &g_stubResume, g_origResume);
     g_trampSuspend = HookStub("NtSuspendThread", reinterpret_cast<void*>(&HookSuspend), &g_stubSuspend, g_origSuspend);
-    Log("crash safe: fatal log %s, stall limit %lu ms (%lu ms while the Remix server is busy), hang dump mode %lu, NtGetNextThread %s",
-        g_fatalFile != INVALID_HANDLE_VALUE ? "open" : "NOT open", static_cast<unsigned long>(g_killMs),
+    Log("crash safe: %sfatal log %s, stall limit %lu ms (%lu ms while the Remix server is busy), hang dump mode %lu, NtGetNextThread %s",
+        g_isWine ? "under Wine, " : "", g_fatalFile != INVALID_HANDLE_VALUE ? "open" : "NOT open", static_cast<unsigned long>(g_killMs),
         static_cast<unsigned long>(g_busyKillMs), static_cast<unsigned long>(g_dumpMode), g_ntGetNextThread ? "found" : "missing");
 }
 
@@ -1127,6 +1168,65 @@ bool InHandleWait(HANDLE game) {
     return false;
 }
 
+// A generic image-range lookup in the loader's list (no lock, no heap); cached once found.
+bool FindImage(const wchar_t* want, unsigned wantLen, uintptr_t* base, uintptr_t* end) {
+    if (*base) return true;
+    uintptr_t peb = 0;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(peb));
+    if (!Readable(reinterpret_cast<void*>(peb), 0x10)) return false;
+    const uintptr_t ldr = *reinterpret_cast<const uintptr_t*>(peb + 0x0C);
+    if (!Readable(reinterpret_cast<void*>(ldr), 0x20)) return false;
+    const uintptr_t head = ldr + 0x14;
+    uintptr_t e = *reinterpret_cast<const uintptr_t*>(head);
+    for (int guard = 0; e && e != head && guard < 1024; ++guard) {
+        if (!Readable(reinterpret_cast<void*>(e - 8), 0x40)) return false;
+        const uint8_t* entry = reinterpret_cast<const uint8_t*>(e - 8);
+        const unsigned len = *reinterpret_cast<const uint16_t*>(entry + 0x2C) / 2;
+        const wchar_t* nm = *reinterpret_cast<const wchar_t* const*>(entry + 0x30);
+        if (len == wantLen && nm && Readable(nm, len * 2)) {
+            bool same = true;
+            for (unsigned i = 0; i < len; ++i) { wchar_t c = nm[i]; if (c >= 'A' && c <= 'Z') c += 32; if (c != want[i]) same = false; }
+            if (same) {
+                *base = *reinterpret_cast<const uint32_t*>(entry + 0x18);
+                *end = *base + *reinterpret_cast<const uint32_t*>(entry + 0x20);
+                return true;
+            }
+        }
+        e = *reinterpret_cast<const uintptr_t*>(e);
+        if (!Readable(reinterpret_cast<void*>(e), 8)) return false;
+    }
+    return false;
+}
+uintptr_t g_bridgeBase = 0, g_bridgeEnd = 0;
+
+// The game thread is inside a call into the Remix bridge client (d3d9.dll: Present/EndScene and every other D3D call), in any wait
+// there. The wait stubs above only match on Windows; under Wine/Proton the thread sits in a kernelbase/ntdll wait of its own, and
+// every slow Present (a throttled vGPU, a shader compile) looked like a hang. The bridge's frames are on the stack: the exact frame
+// chain first, then the live part of the stack. A thread waiting for a critical section / SRW lock (NtWaitForAlertByThreadId) is not
+// waiting for the server and does not count.
+bool InBridgeCall(HANDLE game) {
+    static const wchar_t kName[] = L"d3d9.dll";
+    if (!FindImage(kName, 8, &g_bridgeBase, &g_bridgeEnd)) return false;
+    CONTEXT c = {};
+    if (!Snapshot(game, &c, nullptr)) return false;
+    if (g_waitAlert && c.Eip >= g_waitAlert && c.Eip < g_waitAlert + 0x30) return false;
+    uintptr_t bp = c.Ebp;
+    for (int k = 0; k < 24; ++k) {
+        if (!Readable(reinterpret_cast<const void*>(bp), 8) || (bp & 3)) break;
+        const uint32_t* f = reinterpret_cast<const uint32_t*>(bp);
+        if (f[1] >= g_bridgeBase && f[1] < g_bridgeEnd) return true;
+        if (f[0] <= bp) break;
+        bp = f[0];
+    }
+    for (int i = 0; i < 512; ++i) {
+        const uintptr_t at = (c.Esp & ~static_cast<uintptr_t>(3)) + static_cast<uintptr_t>(i) * 4;
+        if (!Readable(reinterpret_cast<const void*>(at), 4)) break;
+        const uint32_t w = *reinterpret_cast<const uint32_t*>(at);
+        if (w >= g_bridgeBase && w < g_bridgeEnd && IsReturnAddress(w)) return true;
+    }
+    return false;
+}
+
 // A game thread that a Miles suspension has held for over 400 ms (a timer tick takes microseconds): resume it (the Miles thread
 // is waiting for a lock the game thread owns, see the long comment above; its own ResumeThread later finds count 0 and does
 // nothing). The safe suspend in HookSuspend should make this unnecessary; this is the backstop, and it says so in the log.
@@ -1185,12 +1285,15 @@ DWORD WINAPI WatchdogThread(LPVOID) {
         // Only the first two minutes of frames get the long allowance (a cold shader cache); after that the Remix server being busy
         // (it always is) buys hang_late_kill_ms, ~10 s: r80 froze 28 s in a present wait with the server working.
         const DWORD limit = GetTickCount() - g_armedAt < 120000 ? g_busyKillMs : g_lateKillMs;
-        const bool maybeRemix = idle < limit && InHandleWait(game) && ServerBusy();   // ServerBusy sleeps 500 ms
+        // A kernel handle wait (the Windows signature) or any wait inside a bridge call (the Proton one). A server whose pid was never found
+        // (Wine's process tree differs) cannot be asked, and gets the benefit of the doubt; a known one must show CPU progress.
+        const bool remixWait = idle < limit && (InHandleWait(game) || (g_bridgeWait && InBridgeCall(game)));
+        const bool maybeRemix = remixWait && (g_bridgeWait ? (g_serverPid == 0 || g_isWine || ServerBusy()) : ServerBusy());   // ServerBusy sleeps 500 ms
         if (*g_beat != beat) continue;                  // it came back meanwhile
         if (g_stopWatch) break;
         if (maybeRemix) continue;
         g_histN = g_histN;   // (the history is read by HangExit below)
-        HangExit(game, GetTickCount() - beat, idle >= limit ? "past the limit even waiting on a handle with the Remix server busy"
+        HangExit(game, GetTickCount() - beat, idle >= limit ? "past the limit even waiting in a call into the Remix bridge with the server busy"
                                                                     : "not a wait on the Remix server (a lock, a spin or a dead server)");
     }
     CloseHandle(game);
@@ -1203,7 +1306,7 @@ void StartWatchdog(bool (*byDesign)(), volatile LONG* frames, LONG armAfterFrame
     if (g_watchThread || !g_beat || !g_gameTid) return;
     g_byDesign = byDesign;
     g_frames = frames;
-    g_armFrames = armAfterFrames;
+    g_armFrames = g_armCfg ? static_cast<LONG>(g_armCfg) : armAfterFrames;
     g_frames_ptr = frames;
     g_frames_arm = armAfterFrames;
     if (g_ringProbe && !g_ringThread) {
