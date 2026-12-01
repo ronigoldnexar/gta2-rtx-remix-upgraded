@@ -3032,6 +3032,43 @@ static bool LevelStartCutOn() {
 
 void WorldView::ApplyTransition(float dt, ViewMode mode) {
     const ViewModeSettings& vm = ViewModes();
+    // QA5090-TDR-3: the classic camera is the game's, and after a jump of the player the game left it over the old spot
+    // for seconds (a devtools warp: cam bounds 161..172,179..188 with him at 83,132 in r110 br8h_06), so the next V moved
+    // from there and Remix cut on that move instead of on the jump. After a jump of his, in the classic view (and a move into it), a camera more than
+    // [camera] classic_stale_snap tiles (10) across from him is put over him (height and look kept): the one cut is the
+    // jump's own frame (a meant cut, QA5090-TDR-2/3), and the classic camera and a later V start where he is. The game's
+    // own camera catches up by itself. classic_stale_snap=0 / GTA2DX9_CLASSIC_STALE_SNAP=0: as before.
+    if (locatedValid_) {
+        static float snapTiles = -1.0f;
+        if (snapTiles < 0.0f) {
+            char b[16] = {};
+            snapTiles = GetEnvironmentVariableA("GTA2DX9_CLASSIC_STALE_SNAP", b, sizeof b) ? static_cast<float>(atof(b)) : ViewModes().classicStaleSnap;
+            if (snapTiles < 0.0f) snapTiles = 0.0f;
+        }
+        static bool stale = false, haveP = false;
+        static float px = 0.0f, pz = 0.0f;
+        static long snaps = 0;
+        // a jump of his (> 3 tiles in a frame), in any view: the classic camera leading a fast car is the game's own
+        const bool jumped = haveP && std::hypot(locatedX_ - px, locatedZ_ - pz) > 3.0f;
+        haveP = true; px = locatedX_; pz = locatedZ_;
+        if (snapTiles > 0.0f && jumped) stale = true;
+        if (mode == ViewMode::Classic && stale) {   // camera_ is the game's classic camera here (also the target of a move into it)
+            gta2::Vec3 c = camera_.Position();
+            const float ox = locatedX_ - c.x, oz = locatedZ_ - c.z;
+            if (ox * ox + oz * oz > snapTiles * snapTiles) {
+                if (++snaps <= 300 || (snaps % 1000) == 0)
+                    if (jumped || snaps == 1 || (snaps % 30) == 1)
+                        Log("view: the game's classic camera is %.1f tiles from him (left behind by a jump): shown over him until it follows",
+                            std::sqrt(ox * ox + oz * oz));
+                c.x += ox;
+                c.z += oz;
+                camera_.SetPosition(c);
+            } else {
+                stale = false;
+                Log("view: the game's classic camera has caught him up");
+            }
+        }
+    }
     CameraPose target;
     target.position = camera_.Position();
     target.yaw = camera_.Yaw();
