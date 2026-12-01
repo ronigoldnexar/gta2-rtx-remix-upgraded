@@ -360,6 +360,8 @@ private:
     void ApplyTransition(float dt, ViewMode mode);
     void ApplyPresentation(ViewMode mode);
     void DrawSkyAndShading();
+    // AUTO-DRIVE / BADAS: the safety model's dashcam frame, offscreen (badas_link.h).
+    void BadasDashcamPass();
     // FIX-PERF-VSWITCH: one street frame drawn where nothing shows, in the classic view.
     void GhostStreetFrame();
     void ApplyClassicNight(float weight);   // LIGHTING-V1 (weight: the classic share of the picture): the plain classic view at dusk and night (world_view.cpp)

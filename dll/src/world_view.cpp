@@ -51,6 +51,7 @@
 #include "synthetic_lights.h"
 #include "texture_store.h"
 #include "time_of_day.h"
+#include "badas_link.h"   // AUTO-DRIVE / BADAS: the dashcam for the safety model
 #include "district_style.h"   // DISTRICTS: per-district grade, props, Remix options
 
 namespace gta2dx9 {
@@ -1223,6 +1224,7 @@ bool WorldView::EnsureDevice() {
 
 void WorldView::Shutdown() {
     if (!ready_ && !loadedMapObject_) return;
+    gta2dx9::BadasReleaseDevice();   // AUTO-DRIVE / BADAS
     ready_ = false;
     loadedMapObject_ = nullptr;
     const HWND ours = window_ != gameWindow_ ? window_ : nullptr;
@@ -3960,9 +3962,14 @@ void WorldView::CheckDrawnShape(int corners) {
 // transition's blend. The sun stands where the ini says, or follows the
 // day/night clock when asked to. Under a Remix runtime with an atmosphere of
 // its own the dome is left out: that sky is the real one.
+// AUTO-DRIVE / BADAS: this frame's sky, for the dashcam pass (BadasDashcamPass).
+struct BadasSky { bool valid; gta2::SkyColours colours; float blend; double seconds; };
+BadasSky g_badasSky = {};
+
 void WorldView::DrawSkyAndShading() {
     const gta2::SkySettings& sky = gta2::SkyConfig();
     const float blend = (sky.enabled && worldUploaded_ && !RemixApiHasAtmosphere()) ? skyBlend_ : 0.0f;
+    g_badasSky.valid = false;
     if (blend <= 0.0f) {
         renderer_.SetWorldShading(gta2::WorldShading{});
         return;
@@ -4005,6 +4012,7 @@ void WorldView::DrawSkyAndShading() {
     const double seconds = RegressClock(static_cast<double>(counter.QuadPart) / static_cast<double>(frequency.QuadPart));
     renderer_.SetWaterClock(seconds);
     renderer_.DrawSky(camera_, sky, colours, blend, seconds);
+    g_badasSky = {true, colours, blend, seconds};   // AUTO-DRIVE / BADAS: the dashcam pass draws the same sky
 }
 
 // FIX-PERF-VSWITCH: the first V of a session froze the game for 0.5-9 s (defect
@@ -4164,10 +4172,74 @@ void WorldView::GhostStreetFrame() {
         frameCount_, 1000.0 * static_cast<double>(b.QuadPart - a.QuadPart) / static_cast<double>(f.QuadPart));
 }
 
+// AUTO-DRIVE / BADAS: the dashcam frame for the safety model (badas_link.h, docs/auto-drive.md "BADAS"). The world and
+// the sprite pass again, from a camera on the player's windscreen (1.4 m up, 75 degrees across, pitched 3 degrees down,
+// BADAS's dashcams), into a 256x256 target of the link's own with every device state captured before and put back
+// after. Never on the Remix device (the sprite pass submits Remix API instances: a second pass would put every car
+// in the path-traced scene twice): there the link downsamples the main view in first person instead.
+void WorldView::BadasDashcamPass() {
+    gta2dx9::BadasSetAutoDrive(AutoDriveActive());   // the link runs while Auto Drive drives (or brakes), or with badas=1
+    const PlayerState& p = g_viewPlayer;
+    gta2dx9::BadasCar car;
+    car.valid = worldUploaded_ && p.valid && p.inVehicle && !p.train && p.facingKnown && p.vehicle;
+    car.vehicle = p.vehicle;
+    car.x = p.x; car.y = p.y; car.z = p.z;
+    car.dirX = p.dirX; car.dirY = p.dirY;
+    // the drawn body's nose (this frame's footprint of his car): the dashcam rides just ahead of it, outside the body
+    if (car.valid && p.vehicleSprite) {
+        CarFootprint feet[96];
+        const int nf = CarBodiesFootprints(feet, 96);
+        for (int i = 0; i < nf; ++i) {
+            if (feet[i].object != reinterpret_cast<uintptr_t>(p.vehicleSprite)) continue;
+            const float H = static_cast<float>(gta2::kMapHeight);
+            const float nx = feet[i].cx + feet[i].fx * feet[i].hz, ny = H - (feet[i].cz + feet[i].fz * feet[i].hz);   // game frame
+            const float ahead = (nx - p.x) * p.dirX + (ny - p.y) * p.dirY;
+            if (ahead > 0.2f && ahead < 2.5f) car.nose = ahead;
+            break;
+        }
+    }
+    const ViewMode mode = CurrentViewMode();
+    const bool street = g_presentStreet && !g_viewMoving && mode != ViewMode::Classic && transitionT_ >= 1.0f;
+    const bool paused = game::FocusPausedFlag() != 0;
+    IDirect3DDevice9* device = renderer_.Device();
+    if (!gta2dx9::BadasFrame(device, worldUploaded_ && !map_.Empty(), paused, street, renderer_.IsRemixDevice(),
+                             street && mode == ViewMode::FirstPerson, car))
+        return;
+    float eye[3], yaw = 0.0f, pitch = 0.0f, fovY = 1.0f;
+    gta2dx9::BadasDashcamCamera(eye, &yaw, &pitch, &fovY, renderer_.Width(), renderer_.Height());
+    gta2::Camera cam = camera_;
+    cam.SetPosition(gta2::Vec3{eye[0], eye[1], eye[2]});
+    cam.SetOrientation(yaw, pitch);
+    cam.SetRoll(0.0f);
+    cam.SetFovY(fovY);
+    cam.SetNearZ(0.05f);
+    if (!gta2dx9::BadasBeginCapture(device)) return;
+    LARGE_INTEGER t0, t1, t2, f;
+    QueryPerformanceCounter(&t0);
+    if (g_badasSky.valid) renderer_.DrawSky(cam, gta2::SkyConfig(), g_badasSky.colours, g_badasSky.blend, g_badasSky.seconds);
+    renderer_.DrawWorld(cam);
+    QueryPerformanceCounter(&t1);
+    live_.Draw(device, cam, renderer_.Width(), renderer_.Height());
+    QueryPerformanceCounter(&t2);
+    gta2dx9::BadasEndCapture(device);
+    // the pass's own cost, world and sprite pass apart (every 80 passes, 10 s at 8 Hz)
+    static double worldMs = 0.0, liveMs = 0.0;
+    static int passes = 0;
+    QueryPerformanceFrequency(&f);
+    worldMs += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(f.QuadPart);
+    liveMs += 1000.0 * static_cast<double>(t2.QuadPart - t1.QuadPart) / static_cast<double>(f.QuadPart);
+    if (++passes == 80) {
+        Log("badas: dashcam pass CPU: sky+world %.2f ms, sprite pass %.2f ms (mean of 80)", worldMs / 80.0, liveMs / 80.0);
+        worldMs = liveMs = 0.0;
+        passes = 0;
+    }
+}
+
 void WorldView::RenderFrame() {
     LARGE_INTEGER entryStamp;
     QueryPerformanceCounter(&entryStamp);
     if (!EnsureDevice()) return;
+    gta2dx9::BadasPoll(renderer_.Device());   // AUTO-DRIVE / BADAS: finished dashcam frames, read back before this frame queues any draw
     if (FrameLogEnabled()) FrameLogAttachDevice(renderer_.Device());
     MemStatsTick();   // FIX-PERF-4: the per-minute `mem:` line; an allocation failure holds classic
 
@@ -4547,6 +4619,11 @@ void WorldView::RenderFrame() {
             SetCarWetLevel(level);
         }
         renderer_.EndWorldShading();
+        // AUTO-DRIVE / BADAS: the dashcam frame (8 Hz of game time, only while the link runs): drawn offscreen here,
+        // after the main world is resolved (the post pass is no longer active or recording casters), or the main view
+        // downsampled (Remix, first person). badas_link.h.
+        BadasDashcamPass();
+        if (gta2dx9::BadasWantsMainView()) gta2dx9::BadasCaptureMainView(renderer_.Device());
         // LIGHTING-V1: the plain classic view takes the hour too (the street views and the Remix classic view already
         // do): graded here, after the world and its sprites and before the 2D layer, so the HUD stays as drawn.
         TimeOfDaySetClassicWeight(1.0f - skyBlend_);   // LIGHTING-CLASSIC: the Remix classic exposure bias follows the move
