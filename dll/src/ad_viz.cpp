@@ -479,7 +479,8 @@ void ReadInputs() {
         p.alert = o.alert != 0;
         p.speedMps = o.speed_mps;
         // A new output eases in over a quarter second (two outputs at 8 Hz), from where the last one was shown.
-        g_blend = g_prev.valid && g_prev.nSteps == p.nSteps && g_prev.best == p.best ? 0.0f : 1.0f;
+        // (a change of the best mode morphs the old best line into the new one: ShownMode pairs them)
+        g_blend = g_prev.valid && g_prev.nSteps == p.nSteps && now - g_lastNewAt < 1.0 ? 0.0f : 1.0f;
         g_lastNewAt = now;
     }
     g_badasOnline = g_cur.valid && now - g_lastNewAt < 1.5;
