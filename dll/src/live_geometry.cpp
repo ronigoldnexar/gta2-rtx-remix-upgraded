@@ -779,6 +779,10 @@ void SetPedFigures(bool on) { g_pedFigures = on; }
 bool PedFigures() { return g_pedFigures; }
 namespace { bool g_groundModels = false; }
 void SetGroundModels(bool on) { g_groundModels = on; }
+// VREG-MAILBOX: how far the facade kit stands out of the walls at street level (plinth 0.185, piers 0.195;
+// 0 without the kit). The props set against a building keep their back this far off the map's wall.
+namespace { float g_wallPropClear = 0.0f; }
+void SetWallPropClearance(float depth) { g_wallPropClear = (std::max)(0.0f, depth); }
 // FIX-FP-ENTRY: from his eyes (plain renderer, figures on) his sprite is kept, never drawn, so his
 // boarding plan runs and the first-person eye can ride it (view_modes, BoardingPlayerEye).
 // GTA2DX9_FP_BOARD_EYE=0 turns it off (A/B).
@@ -5445,8 +5449,9 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
     static int s_placedKey[3] = {-100000, -100000, -100000};
     const int placedKey[3] = {static_cast<int>(std::floor(eye.x)), static_cast<int>(std::floor(eye.z)),
                               static_cast<int>(std::floor(eye.y))};
+    static float s_placedClear = -1.0f;   // the wall clearance the cache was placed with (a level load may change it)
     if (s_placedMap == map && placedKey[0] == s_placedKey[0] && placedKey[1] == s_placedKey[1] &&
-        placedKey[2] == s_placedKey[2]) {
+        placedKey[2] == s_placedKey[2] && s_placedClear == g_wallPropClear) {
         placed = s_placedCache;
         for (Placed& p : placed) {
             const float dx = p.x - eye.x, dz = p.z - eye.z;
@@ -5734,6 +5739,18 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
                     ox = wallDx * 0.40f;
                     oz = wallDz * 0.40f;
                 }
+                if (g_wallPropClear > 0.0f) {
+                    // VREG-MAILBOX (vreg m37_street): with the facade kit on, the wall's plinth and piers stand up to
+                    // ~0.2 block proud of the map's wall, and a prop set against the map's wall (the mailbox 0.10 off
+                    // it) was swallowed by the kit, only a sliver of its door showing. Its back now keeps clear of
+                    // the kit. The mailbox's back is its +z (yaw above); the others are taken round.
+                    const float back = model == mailbox ? model->boundsMax.z * scale
+                                                        : 0.5f * (std::max)(model->Width(), model->Length()) * scale;
+                    const float base = model == mailbox ? 0.40f : 0.34f;
+                    const float off = (std::min)(base, (std::max)(0.0f, 0.5f - g_wallPropClear - back));
+                    ox = wallDx * off;
+                    oz = wallDz * off;
+                }
             }
             if (!model) continue;
             float floor = static_cast<float>(topLevel);
@@ -5885,6 +5902,7 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
     s_placedCache = placed;
     s_placedMap = map;
     for (int k = 0; k < 3; ++k) s_placedKey[k] = placedKey[k];
+    s_placedClear = g_wallPropClear;
     }   // the placement scan
     // FIX-COLLISION (prop_collision.h): the props are solid for the player on foot. A bin
     // he shoved is drawn where it went; the shapes near him, those behind the camera too,

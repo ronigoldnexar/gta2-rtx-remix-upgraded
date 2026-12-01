@@ -16,6 +16,12 @@
 namespace gta2 {
 namespace {
 
+// A colour to D3DCOLOR with each channel clamped to 0..255 (D3DCOLOR_XRGB masks, so 1.02 would wrap to ~0).
+DWORD PackXrgb(const Vec3& c) {
+    auto ch = [](float v) { return static_cast<int>((std::min)(1.0f, (std::max)(0.0f, v)) * 255.0f + 0.5f); };
+    return D3DCOLOR_XRGB(ch(c.x), ch(c.y), ch(c.z));
+}
+
 void (*g_trace)(const char*) = nullptr;
 
 void Trace(const char* format, ...) {
@@ -2043,9 +2049,10 @@ void Renderer::DrawWorld(const Camera& camera) {
     if (shading_.fog) {
         const auto bits = [](float v) { DWORD d; memcpy(&d, &v, sizeof d); return d; };
         device_->SetRenderState(D3DRS_FOGENABLE, TRUE);
-        device_->SetRenderState(D3DRS_FOGCOLOR, D3DCOLOR_XRGB(static_cast<int>(shading_.fogColour.x * 255.0f + 0.5f),
-                                                              static_cast<int>(shading_.fogColour.y * 255.0f + 0.5f),
-                                                              static_cast<int>(shading_.fogColour.z * 255.0f + 0.5f)));
+        // Saturated, not wrapped: D3DCOLOR_XRGB keeps only the low 8 bits, so a channel graded past 1.0 (the
+        // DISTRICTS fog scale, a lightning flash) came out as ~0 (VREG-HAZE: Downtown's corporate row, fog blue
+        // 0.93 x 1.1 = 261 -> 5, put a saturated green-yellow band along the far horizon at noon).
+        device_->SetRenderState(D3DRS_FOGCOLOR, PackXrgb(shading_.fogColour));
         device_->SetRenderState(D3DRS_FOGVERTEXMODE, D3DFOG_NONE);
         device_->SetRenderState(D3DRS_FOGTABLEMODE, D3DFOG_LINEAR);
         device_->SetRenderState(D3DRS_FOGSTART, bits(shading_.fogStart));
@@ -2075,9 +2082,7 @@ void Renderer::DrawWorld(const Camera& camera) {
         device_->SetRenderState(D3DRS_DIFFUSEMATERIALSOURCE, D3DMCS_MATERIAL);
         device_->SetRenderState(D3DRS_AMBIENTMATERIALSOURCE, D3DMCS_MATERIAL);
         device_->SetRenderState(D3DRS_NORMALIZENORMALS, FALSE);
-        device_->SetRenderState(D3DRS_AMBIENT, D3DCOLOR_XRGB(static_cast<int>(shading_.ambient.x * 255.0f + 0.5f),
-                                                             static_cast<int>(shading_.ambient.y * 255.0f + 0.5f),
-                                                             static_cast<int>(shading_.ambient.z * 255.0f + 0.5f)));
+        device_->SetRenderState(D3DRS_AMBIENT, PackXrgb(shading_.ambient));   // saturated, as the fog colour
         device_->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
         device_->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
         device_->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
