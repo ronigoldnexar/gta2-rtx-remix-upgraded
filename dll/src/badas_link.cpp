@@ -640,7 +640,6 @@ bool BadasFrame(IDirect3DDevice9* device, bool inLevel, bool paused, bool street
         g_lastValid = false;
         return false;
     }
-    if (device && g_runReal.load() && (g_dev == device)) PollSlots(device);
     if (paused) { g_pendingCut = true; return false; }
     ++g_frames;
     const double t = static_cast<double>(g_frames) / kGameFps;
@@ -769,6 +768,10 @@ void BadasCaptureMainView(IDirect3DDevice9* device) {
 }
 
 void BadasReleaseDevice() { ReleaseAll(); }
+
+void BadasPoll(IDirect3DDevice9* device) {
+    if (device && device == g_dev && g_runReal.load()) PollSlots(device);
+}
 
 }  // namespace gta2dx9
 

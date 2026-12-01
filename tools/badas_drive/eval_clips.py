@@ -226,6 +226,10 @@ def main():
                 g = np.stack([(gx * fx + gy * fy), (gx * lx + gy * ly)], -1) * mpb[i]
                 if np.abs(g).max() > 200:
                     continue
+                # only futures the model is asked about: the car keeps going forward (the scripted drivers reverse out
+                # of stalls and after every ram) and is moving at the start
+                if spd[i] * mpb[i] < 2.0 or np.any(np.diff(np.concatenate([[0.0], g[:, 0]])) < -0.05):
+                    continue
                 tr = R["traj"][i][:, :H]
                 d = np.linalg.norm(tr - g[None], axis=-1)          # (6, H)
                 b = int(R["best"][i])

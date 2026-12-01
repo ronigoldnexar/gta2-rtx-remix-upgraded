@@ -4233,6 +4233,7 @@ void WorldView::RenderFrame() {
     LARGE_INTEGER entryStamp;
     QueryPerformanceCounter(&entryStamp);
     if (!EnsureDevice()) return;
+    gta2dx9::BadasPoll(renderer_.Device());   // AUTO-DRIVE / BADAS: finished dashcam frames, read back before this frame queues any draw
     if (FrameLogEnabled()) FrameLogAttachDevice(renderer_.Device());
     MemStatsTick();   // FIX-PERF-4: the per-minute `mem:` line; an allocation failure holds classic
 

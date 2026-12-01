@@ -83,6 +83,9 @@ void BadasEndCapture(IDirect3DDevice9* device);
 // no UI yet) is downsampled into the dashcam frame. Call after the world, before the UI layer.
 bool BadasWantsMainView();
 void BadasCaptureMainView(IDirect3DDevice9* device);
+// world_view, at the top of every frame before anything is drawn: read back the dashcam frames the GPU has finished
+// (here the copy waits on nothing queued: wined3d's GetRenderTargetData drains its command stream first).
+void BadasPoll(IDirect3DDevice9* device);
 // WorldView::Shutdown: the device's resources.
 void BadasReleaseDevice();
 
