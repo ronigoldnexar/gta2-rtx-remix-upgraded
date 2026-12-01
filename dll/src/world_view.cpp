@@ -3972,6 +3972,11 @@ void WorldView::DrawSkyAndShading() {
         colours.fog = gta2::Vec3{colours.fog.x * mix(fs.x), colours.fog.y * mix(fs.y), colours.fog.z * mix(fs.z)};
         colours.horizon = gta2::Vec3{colours.horizon.x * mix(fs.x), colours.horizon.y * mix(fs.y), colours.horizon.z * mix(fs.z)};
         colours.ambient = gta2::Vec3{colours.ambient.x * mix(as.x), colours.ambient.y * mix(as.y), colours.ambient.z * mix(as.z)};
+        // VREG-HAZE: the grade may not push a channel past 1 (the corporate row's fog blue x1.1 over the noon
+        // haze's 0.93): the fog and the horizon it meets stay colours, for every consumer (sky dome, water, post).
+        auto sat = [](gta2::Vec3 c) { return gta2::Vec3{(std::min)(1.0f, c.x), (std::min)(1.0f, c.y), (std::min)(1.0f, c.z)}; };
+        colours.fog = sat(colours.fog);
+        colours.horizon = sat(colours.horizon);
     }
 
     gta2::WorldShading shading;
