@@ -1079,7 +1079,30 @@ bool AutoDriveRoute(std::vector<float>* xs, std::vector<float>* ys, std::vector<
     return true;
 }
 
+namespace {
+void AutoDriveStep(bool worldLoaded);
+// The module's own cost on the game's thread (the route, the plan, the reads of the car and people lists), logged
+// every 10 s while Auto Drive drives: `autodrive: cost`.
+struct Cost { double sum = 0, max = 0, t0 = 0; int n = 0; } g_cost;
+}  // namespace
+
 void AutoDriveUpdate(bool worldLoaded) {
+    const double t0 = Now();
+    AutoDriveStep(worldLoaded);
+    if (!g_d.active) { g_cost = Cost(); return; }
+    const double ms = (Now() - t0) * 1000.0;
+    g_cost.sum += ms; g_cost.max = (std::max)(g_cost.max, ms); ++g_cost.n;
+    if (g_cost.t0 <= 0) g_cost.t0 = t0;
+    if (t0 - g_cost.t0 >= 10.0 && g_cost.n > 0) {
+        Log("autodrive: cost %.3f ms avg, %.3f ms max over %d frames (%d others in reach)", g_cost.sum / g_cost.n, g_cost.max, g_cost.n,
+            static_cast<int>(g_others.size()));
+        g_cost = Cost();
+        g_cost.t0 = t0;
+    }
+}
+
+namespace {
+void AutoDriveStep(bool worldLoaded) {
     LoadConfig();
     if (!g_cfg.enabled) return;
     const double now = Now();
@@ -1258,5 +1281,7 @@ void AutoDriveUpdate(bool worldLoaded) {
     if (std::fabs(g_d.vf) > 0.3f) { g_d.movingSum += std::fabs(g_d.vf); ++g_d.movingN; }
     Status(now, vt, alpha);
 }
+
+}  // namespace
 
 }  // namespace gta2dx9

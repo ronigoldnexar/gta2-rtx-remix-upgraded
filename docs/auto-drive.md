@@ -188,6 +188,45 @@ false alerts in free road are what the caution rule is for), a simulated alert w
   round it (arrived).
 - U-turns: 3 three-point turns lined up after 0.7-1.1 s of backing; 2 starts went round the block.
 
+### End to end with the real model (1 Dec, evening; fork/auto-drive 530d7a74 = auto-drive + camera-modes 849f8a79)
+
+Nine runs on Tokyo (`out/ad_live_{wil,ste,bil}_{day,night}`, `out/ad_live2_{wil,ste,bil}_night`), each with its own
+BADAS server (`tools/badas_drive/server.py`, venv `/mnt/gta2/badas_drive/venv`, badas3edge bf16 on an L4, shipped 5 %
+point) and the windscreen dashcam at 90 degrees, the brake policy and the visualisation on; the clock held at 13:00
+or 22:30 (`[weather] hour_hhmm`, `clock_paused=1`). Runner `gamerun/ad_live.sh` (server + game), numbers
+`gamerun/ad_live_report.py`. Containers reach the server on the docker bridge (`badas_host=172.17.0.1`):
+`--network host` shares Xvfb's abstract `:99` socket between game containers, so two games at once read each
+other's keys (a first attempt drove two games from one keyboard).
+
+| | Downtown | Residential | Industrial | all |
+|---|---|---|---|---|
+| legs (day / night) | 6 / 9 | 6 / 9 | 6 / 9 | **45, all arrived** |
+| minutes driven | 11.3 | 10.2 | 14.6 | 36.1 |
+| damage events | 4 | 11 | 10 | 25 (incl. Industrial gang fire) |
+| BADAS cautions / min | 0.35 | 0.68 | 0.41 | **0.47** |
+| BADAS full brakes | 0 | 0 | 1 | **1 (0.03 / min)** |
+
+- **Why**: all 17 cautions were the model alone (`risk_smoothed >= 0.5`, below its alert) or an alert with a car in
+  the path under 2 m/s (1, left to the rules): no alert with an empty path in 36 minutes. The one full brake: alert
+  (risk 0.91) with a car right ahead at 9.1 m/s in Industrial's Mad Island jam (`ad_live_bil_night`), released to
+  the rules at 0.2 m/s. Against the 1.1 false alerts a minute measured before, the policy turns the model's
+  free-road alerts into a speed cap and keeps the hard stop for agreement.
+- **Frame time** (the renderer's 256-frame windows, the work less the wait for the frame cap, load hitches out):
+  23.4 ms with Auto Drive driving against 20.5 ms with it off in the same runs (standing in the car before the
+  first leg and between legs; the "on" windows also drive and stream). Of the 2.9 ms: Auto Drive's own update
+  0.09-0.11 ms (`autodrive: cost`), the dashcam 7.8-9.7 ms per captured frame plus 0.5-2.0 ms readback at 7.2-7.6
+  captures a second (about 2.3 ms a game frame), the rest the overlay and the motion.
+- **Faults, hangs**: 0 FAULT, 0 hang dumps; one stall-sampler stall per run (3.3-5.8 s), always at the level
+  load before Auto Drive starts, none while driving. The watchdog (FIX-HANG-3b) never fired with the dashcam pass.
+- **flipdetect.py** on the nine recordings (5 050-5 680 frames each): 0 one-frame intrusions.
+- **vreg** `stage` of this build with `[auto_drive] enabled=1`: `spawn_classic` PASS, 0 tiles. The 3D shots FAIL
+  against the 14 Nov goldens (4b7bd2ff) exactly as camera-modes 849f8a79 itself does (`vreg check 849f8a79`:
+  PASS 1, WARN 2, FAIL 28 both): stale goldens, not this branch.
+- The hold-until-ready cars and people (QA5090-HITCH3/4) do not touch Auto Drive: it reads the game's car and
+  people lists, not what is drawn. In the dashcam pass a car not yet made ready is drawn from its sprite body or
+  not at all for a frame or two (the pass shares the main pass's frame and its 6 ms budget); the pass's car cost
+  was 3.4-4.2 ms mean (p90 5.5-7.0 ms).
+
 ### Open issues
 
 - **U-turns** on a narrow road can still put a wheel on the kerb in the forward leg of the three-point turn.
