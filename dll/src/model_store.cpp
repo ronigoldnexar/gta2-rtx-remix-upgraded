@@ -134,21 +134,47 @@ std::vector<std::string> g_prefetchList;   // read in this order; fixed once the
 volatile LONG g_prefetchStarted = 0;
 volatile LONG g_prefetchSoften = 0;           // FIX-PERF-VSWITCH: the reader softens car paint masks
 std::set<std::string> g_prefetchSoftened;     // files the reader softened (under g_prefetchLock)
+// QA5090-HITCH3: files a car held off screen is waiting for (car_bodies HullMayShow), read before the list and past
+// the byte cap (the list waits on the warm-up, which in a street view takes 2 steps a frame: a car's files ~25 s
+// into a level were not there, and reading them on the render thread cost ~100 ms each on Tokyo).
+std::deque<std::string> g_prefetchUrgent;     // under g_prefetchLock
+std::set<std::string> g_prefetchUrgentSeen;   // asked for once each; the list skips them (under g_prefetchLock)
 bool CarTextureName(const std::string& file);
 void SoftenPaintMask(uint8_t* px, int w, int h);
 
+void PrefetchRead(const std::string& file);
+bool PrefetchTakeUrgent() {
+    std::string file;
+    EnterCriticalSection(&g_prefetchLock);
+    if (!g_prefetchUrgent.empty()) { file = std::move(g_prefetchUrgent.front()); g_prefetchUrgent.pop_front(); }
+    LeaveCriticalSection(&g_prefetchLock);
+    if (file.empty()) return false;
+    PrefetchRead(file);
+    return true;
+}
 DWORD WINAPI PrefetchThread(void*) {
     NameThisThread("model prefetch");
     for (const std::string& file : g_prefetchList) {
         for (;;) {
+            if (PrefetchTakeUrgent()) continue;
             EnterCriticalSection(&g_prefetchLock);
             const size_t waiting = g_prefetchedBytes;
             LeaveCriticalSection(&g_prefetchLock);
             if (waiting < kPrefetchBytes) break;
             Sleep(5);
         }
+        EnterCriticalSection(&g_prefetchLock);
+        const bool asked = g_prefetchUrgentSeen.count(file) != 0;
+        LeaveCriticalSection(&g_prefetchLock);
+        if (!asked) PrefetchRead(file);
+    }
+    for (;;) if (!PrefetchTakeUrgent()) Sleep(10);   // the list done: the held cars' files as they are asked for
+    return 0;
+}
+void PrefetchRead(const std::string& file) {
+    {
         std::vector<uint8_t> data;
-        if (!ReadAll(g_folder + "\\" + file, &data)) continue;
+        if (!ReadAll(g_folder + "\\" + file, &data)) return;
         // FIX-PERF-VSWITCH: a car's soft paint mask is worked out here rather than on the render
         // thread (SoftenPaintMask is tens of ms a picture), once the render thread has said it
         // applies (g_prefetchSoften: the setting, the device's stages, no Remix).
@@ -167,7 +193,13 @@ DWORD WINAPI PrefetchThread(void*) {
         if (softened) g_prefetchSoftened.insert(file);
         LeaveCriticalSection(&g_prefetchLock);
     }
-    return 0;
+}
+// QA5090-HITCH3: a file wanted now, to the front of the reader (once).
+void PrefetchUrgent(const std::string& file) {
+    if (!g_prefetchStarted) return;
+    EnterCriticalSection(&g_prefetchLock);
+    if (g_prefetchUrgentSeen.insert(file).second) g_prefetchUrgent.push_back(file);
+    LeaveCriticalSection(&g_prefetchLock);
 }
 
 // The prefetched file, moved out; false when the reader has not got to it (or never will).
@@ -1998,6 +2030,8 @@ bool ModelNodeTextureMean(IDirect3DDevice9* device, const Model& model, const ch
 // ordinary textured draw whose albedo is the record's colours. Cached by texture and tint (1/64).
 bool g_bakeTints = false;
 void ModelSetBakeTints(bool on) { g_bakeTints = on; }
+// QA5090-HITCH4: ModelFigurePrepareOne asks the bakes below whether they exist without making them.
+bool g_bakeProbe = false, g_bakeWouldMake = false;
 // FIX-REMIX-BAKE-LRU (owner 11 Nov, RTX 5090: "people with no bodies", "distorted vehicles" a few minutes into a session):
 // the merged figure/car pairs and the tint bakes below were capped at 256 entries and never freed. Every pedestrian outfit
 // and every car paint is its own entry, so a long session filled the cache and every later person or car fell back to the
@@ -2029,6 +2063,7 @@ IDirect3DTexture9* BakedTint(IDirect3DDevice9* device, const std::string& file, 
                    static_cast<int>(std::lround(tint[2] * 64.0f))}};
     auto it = s_baked.find(key);
     if (it != s_baked.end()) { it->second.used = GetTickCount64(); return it->second.tex; }
+    if (g_bakeProbe) { g_bakeWouldMake = true; return nullptr; }   // QA5090-HITCH4: asked, not made
     if (!BakeMakeRoom(s_baked, 256, "tint bake")) return nullptr;   // every entry in use: the stage-1 factor then, as before
     IDirect3DTexture9* src = TextureFor(device, file);
     IDirect3DTexture9* out = nullptr;
@@ -2240,6 +2275,7 @@ IDirect3DTexture9* FigurePairMergedBake(IDirect3DDevice9* device, const Model& m
     Key key{&model, mesh.texture, {q[0], q[1], q[2], q[3], q[4], q[5]}};
     auto it = s_merged.find(key);
     if (it != s_merged.end()) { it->second.used = GetTickCount64(); return it->second.tex; }
+    if (g_bakeProbe) { g_bakeWouldMake = true; return nullptr; }   // QA5090-HITCH4: asked, not made
     if (!BakeMakeRoom(s_merged, 256, "figure/car pair merge")) return nullptr;
     IDirect3DTexture9* rest = TextureFor(device, mesh.texture);
     IDirect3DTexture9* paint = TextureFor(device, paintFile);
@@ -2525,6 +2561,80 @@ bool ModelPrepareOneTexture(IDirect3DDevice9* device, const Model& model) {
         return true;
     }
     return false;
+}
+int ModelPrepareOneTextureRead(IDirect3DDevice9* device, const Model& model) {
+    bool waiting = false;
+    for (const ModelMesh& mesh : model.meshes) {
+        if (mesh.texture.empty() || g_textures.count(mesh.texture)) continue;
+        // a file the reader thread has not brought yet (a made texture, "doortrim|card", "wreck|...", is never read)
+        if (mesh.texture.find('|') == std::string::npos && !PrefetchReady(mesh.texture)) { PrefetchUrgent(mesh.texture); waiting = true; continue; }
+        TextureFor(device, mesh.texture);
+        return 1;
+    }
+    return waiting ? -1 : 0;
+}
+
+// QA5090-HITCH4: the first-use budget a frame, shared by the car bodies (HullMayShow) and the pedestrian figures:
+// textures, buffers and Remix figure bakes made ahead of a first draw.
+namespace {
+uint32_t g_firstUseFrame = 0;
+double g_firstUseLeft = 0.0;
+}  // namespace
+double ModelFirstUseLeft(uint32_t frame) {
+    if (frame != g_firstUseFrame) { g_firstUseFrame = frame; g_firstUseLeft = kModelFirstUseMsPerFrame; }
+    return g_firstUseLeft;
+}
+void ModelFirstUseSpend(double ms) { g_firstUseLeft -= ms; }
+
+// QA5090-HITCH4: one item of a figure's first draw made now, under the tints and texture swaps the caller has set
+// (ModelSetBakeTints / ModelSetZoneTints / ModelSetPaintTint / ModelSetTextureSwaps, as its draw will): a texture
+// (the swapped name; a file the reader has not brought is asked for urgently and waited for unless `force`), a mesh's
+// buffers, or under Remix the identity pair's merged bake for these tints (~11 ms each on the 5090: the "merged tint
+// bake" every new person cost at its first draw). 1 one item made, 0 all there, -1 waiting on the reader.
+int ModelFigurePrepareOne(IDirect3DDevice9* device, const Model& model, bool force) {
+    bool waiting = false;
+    for (const ModelMesh& mesh : model.meshes) {
+        if (mesh.texture.empty()) continue;
+        const std::string* file = &mesh.texture;
+        for (int i = 0; i < g_swapN; ++i) if (g_swapFrom[i] == mesh.texture) { file = &g_swapTo[i]; break; }
+        if (g_textures.count(*file)) continue;
+        if (!force && file->find('|') == std::string::npos && !PrefetchReady(*file)) { PrefetchUrgent(*file); waiting = true; continue; }
+        TextureFor(device, mesh.texture);
+        return 1;
+    }
+    if (waiting) return -1;
+    int made = 0;
+    ModelPrepareBuffers(device, model, 1, &made);
+    if (made) return 1;
+    if (g_bakeTints) {
+        // the bakes ModelDraw would make for these tints, in its order: the pair's merged texture, else a zone's or the
+        // paint's tint bake (when no layer prim carries the tint as a factor)
+        for (size_t i = 0; i < model.nodes.size(); ++i) {
+            const int mi = model.nodes[i].mesh;
+            if (mi < 0 || mi >= static_cast<int>(model.meshes.size())) continue;
+            const ModelMesh& mesh = model.meshes[mi];
+            if (mesh.indices.size() < 3 || FigurePairPaintSkipped(model, mesh)) continue;
+            auto bake = [&](auto&& make) {
+                g_bakeProbe = true; g_bakeWouldMake = false;
+                IDirect3DTexture9* got = make();
+                g_bakeProbe = false;
+                if (g_bakeWouldMake) { make(); return 1; }
+                return got ? 2 : 0;
+            };
+            int r = g_paintRests.count(mesh.texture) ? bake([&] { return FigurePairMerged(device, model, mesh); }) : 0;
+            if (r == 1) return 1;
+            if (r == 2) continue;
+            if (g_zoneOn && model.pedZones) {
+                const char* nn = model.nodes[i].name;
+                const int zone = strstr(nn, "#pt") ? 0 : strstr(nn, "#pb") ? 1
+                               : (g_zoneHair && mesh.texture.find("_opacity") != std::string::npos) ? 2 : -1;
+                if (zone >= 0 && !LayerPrimFor(device, mesh.texture) && bake([&] { return BakedTint(device, mesh.texture, g_zoneTint[zone]); }) == 1) return 1;
+            } else if (g_paintTintOn && mesh.texture.find("_paint") != std::string::npos && !LayerPrimFor(device, mesh.texture)) {
+                if (bake([&] { return BakedTint(device, mesh.texture, g_paintTint); }) == 1) return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 void ModelSetPaintTint(const float* rgb) {
@@ -3901,7 +4011,13 @@ void ModelDrawBlend(IDirect3DDevice9* device, const Model& model, const gta2::Ma
 // A model's vertex and index buffers, created, filled and drawn once with
 // colour and depth writes off: the managed buffers reach the GL driver now
 // (their first real draw cost 550 ms for the props at the first view switch).
-void WarmModelBuffers(IDirect3DDevice9* device, const Model& model) {
+// QA5090-HITCH3: at most budgetMs of new buffers per call (at least one mesh); true once every mesh has them. A car
+// model of 21 meshes was one warm-up step of ~130 ms on the 5090 (GPU-only buffers through the bridge), taken whole
+// even in a street view's 2 ms budget; the step now resumes on the next frame where it stopped.
+bool WarmModelBuffers(IDirect3DDevice9* device, const Model& model, double budgetMs) {
+    LARGE_INTEGER wt0, wnow;
+    QueryPerformanceCounter(&wt0);
+    bool all = true;
     DWORD colorWrite = 0xF, zWrite = TRUE, zEnable = TRUE, fvf = 0;
     device->GetRenderState(D3DRS_COLORWRITEENABLE, &colorWrite);
     device->GetRenderState(D3DRS_ZWRITEENABLE, &zWrite);
@@ -3916,8 +4032,16 @@ void WarmModelBuffers(IDirect3DDevice9* device, const Model& model) {
     identity._11 = identity._22 = identity._33 = identity._44 = 1.0f;
     device->SetTransform(D3DTS_WORLD, &identity);
     bool streams = false;
+    int made = 0;
     for (const ModelMesh& mesh : model.meshes) {
         if (mesh.indices.size() < 3) continue;
+        auto have = g_buffers.find(&mesh);
+        if (have != g_buffers.end() && (have->second.vb || have->second.failed)) continue;   // made by an earlier call
+        if (made > 0) {
+            QueryPerformanceCounter(&wnow);
+            if (ModelMs(wt0, wnow) >= budgetMs) { all = false; break; }
+        }
+        ++made;
         if (MeshBuffers* b = BuffersFor(device, mesh, false, mesh.vertices.data(), 0)) {
             device->SetStreamSource(0, b->vb, 0, sizeof(ModelVertex));
             device->SetIndices(b->ib);
@@ -3934,6 +4058,7 @@ void WarmModelBuffers(IDirect3DDevice9* device, const Model& model) {
     device->SetRenderState(D3DRS_COLORWRITEENABLE, colorWrite);
     device->SetRenderState(D3DRS_ZWRITEENABLE, zWrite);
     device->SetRenderState(D3DRS_ZENABLE, zEnable);
+    return all;
 }
 
 size_t g_warmModelCursor = 0;   // unused since FIX-PERF-VSWITCH (kept for ModelsReleaseDevice)
@@ -4113,8 +4238,16 @@ void WarmProgressLine(int remaining) {
         g_warmQueryWaits, g_warmQueryTimeouts, g_warmFileWaits, g_warmFileForced, g_warmBudgetStops);
 }
 
+void StartOwnPaintThread();
 int ModelsWarmTextures(IDirect3DDevice9* device, int perFrame, double kWarmBudgetMs) {
     if (!device || !g_loaded) return 0;
+    // QA5090-HITCH3: every car model's own paint measured on its thread from the level's first frame. It started at
+    // 150 classic frames or at the first car; a run that went to a street view at once (a warp 13 s into soak A)
+    // measured each new car's paint on the render thread in IdentityForVehicle (four in one frame: identity 55.9 ms of
+    // a 174 ms hitch).
+    StartOwnPaintThread();
+    // QA5090-HITCH3: the generated door card (VEHICLE-ART-26, 45 ms on Tokyo) with the level, not at the first door swung.
+    if (!g_textures.count("doortrim|card")) TextureFor(device, "doortrim|card");
     BuildWarmList();
     if (!g_prefetchSoften && g_softPaintSetting && !RemixApiAvailable() && SoftPaintCaps(device)) InterlockedExchange(&g_prefetchSoften, 1);
     const int remaining = static_cast<int>(g_warmSteps.size() - (std::min)(g_warmStep, g_warmSteps.size())) +
@@ -4191,9 +4324,11 @@ int ModelsWarmTextures(IDirect3DDevice9* device, int perFrame, double kWarmBudge
                 g_bakeTints = bakeWas;
             }
             if (cold) {
-                WarmModelBuffers(device, m);
+                QueryPerformanceCounter(&now);
+                const bool all = WarmModelBuffers(device, m, (std::max)(0.5, kWarmBudgetMs - ModelMs(t0, now)));
                 for (const ModelMesh& mesh : m.meshes) bytes += mesh.vertices.size() * sizeof(ModelVertex) + mesh.indices.size() * 4;
                 issued = true;
+                if (!all) { ++g_warmBudgetStops; break; }   // QA5090-HITCH3: the rest of this model next frame (same step)
             }
         } else {
             if (g_skinSpares < kSkinSpares) {

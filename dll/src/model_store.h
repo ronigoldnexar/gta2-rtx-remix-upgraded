@@ -393,6 +393,17 @@ void ModelsGhostDraws(IDirect3DDevice9* device, const gta2::Mat4& at);
 // VEHICLE-ART-3: makes the first of the model's textures not made yet (one per call, so a caller
 // can spread a derived model's textures over frames); false when all are made.
 bool ModelPrepareOneTexture(IDirect3DDevice9* device, const Model& model);
+// QA5090-HITCH3: as ModelPrepareOneTexture, but a file the texture reader thread has not delivered yet is not read
+// on this thread: 1 one texture made, 0 all of them exist, -1 the rest wait for the reader.
+int ModelPrepareOneTextureRead(IDirect3DDevice9* device, const Model& model);
+// QA5090-HITCH4: the per-frame first-use budget (ms) shared by car bodies and pedestrian figures: what is left this
+// frame, and spending from it.
+constexpr double kModelFirstUseMsPerFrame = 6.0;
+double ModelFirstUseLeft(uint32_t frame);
+void ModelFirstUseSpend(double ms);
+// QA5090-HITCH4: one item of a figure's first draw (texture, buffers, Remix merged bake for the tints set now):
+// 1 made one, 0 all there, -1 waiting on the texture reader (not with `force`).
+int ModelFigurePrepareOne(IDirect3DDevice9* device, const Model& model, bool force);
 // Binds a texture in a draw that writes no pixels, for the driver to upload it.
 void WarmTexture(IDirect3DDevice9* device, IDirect3DTexture9* texture);
 void ModelsBeginFrame();

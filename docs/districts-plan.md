@@ -672,3 +672,26 @@ seen along the street showed that column stretched across it. Fixed in `kit.py`:
   49 310 496, ste.kit2 35 964 755, bil.kit2 18 622 316 bytes.
 - Not from the kit: the church-steps railing (192-196,177-179) stays when `facade_kit=0`: it is the engine's flat panels
   of the stair-railing tiles 0x58 / 0x59 (diagonal cut-out art, world_mesh.cpp), a separate task.
+
+## 16. Facade parallax off on the kit's tiles (1 Dec, 5090 QA r100)
+After KIT-DENSITY the plain renderer is clean at c021 and c027, but the 5090 (RTX Remix) still showed a stretched strip at the
+c021 building corner and large stretched relief panels with black seams at c027 (night). Cause, found on the RTX PRO 6000
+(`/gta2/kdrun.sh`, the demo6k4 rig with the stage's kit, paused clock, `gamerun/kd_shots.py` stills; displacement off by
+`rtx.displacement.displacementFactor = 0` and by the patched layer, same poses): not the kit's UVs (density 1.0 on every
+tile-art triangle, `smear.py` 0) but the **QB-25 facade parallax** of the shipped `gta2hd` layer. 644 of the layer's 818
+displaced materials are tiles the kit skins; the kit already stands those walls out (skin, reveals, piers, plinth), and
+the parallax (`height_texture`, `displace_in` 0.018) runs on top of it. Seen on the 6000 (same pose, parallax on / off):
+with it the plinth and window reveals melt into deep, smeared relief and the panels' edges are ragged against the dark
+seams; without it the walls read as flat, clean masonry with the normal maps' shading (c021 `kd_d1` / `kd_d0` /
+`kd_d_np`, c027 `kd_n0` / `kd_n_npf` under `/gta2/out`). The narrow pier and corner faces (0.045-0.074 wide, a 3-5 texel
+window of the tile) are where the ray march has least to work with. What stays at c027 is the art itself: tile 54 is
+windows over an eagle frieze, shown at one tile a level and, at close range, large. `tools/districts/remix_nopom.py` (round 2: "no Remix facade parallax on kit tiles")
+did exactly this, but only the L4 test scripts applied it; the shipped layer, and so the 5090, never got it, and it
+predates the whole-city kit.
+- `build_kits.sh ship` now writes `gta2dx9_districts/nopom_hashes.json` (the Remix hash of every wall tile any of the three
+  streams draws: 799 hashes, 644 of them with parallax in the shipped layer). A layer that goes with a kit stage is patched
+  with `python3 tools/districts/remix_nopom.py patch <stage>/gta2dx9_districts/nopom_hashes.json <layer dir>/gta2hd`
+  (mod.usda and mod_wet.usda: `height_texture` dropped, `displace_in = 0`; unlinks before writing, so a hard-link copy of
+  the shipped layer is safe). Cars and props keep their parallax (a global `displacementFactor = 0` would drop that too).
+- Tiles of buildings the kit does not skin (structures) lose their parallax with the same hash; the normal maps still give
+  them relief.

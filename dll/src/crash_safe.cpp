@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "log.h"
@@ -26,8 +27,13 @@ constexpr int kHist = 64;
 HistEntry g_hist[kHist];
 int g_histN = 0;
 
+DWORD g_armCfg = 450, g_bridgeWait = 1;   // hang_arm_frames; hang_bridge_wait (0 = the FIX-HANG-2 classification only, for the A/B)
+bool g_isWine = false;   // ntdll exports wine_get_version: Wine/Proton, where the server process tree and its CPU times say nothing
 
 DWORD g_killMs = 6000, g_busyKillMs = 60000, g_lateKillMs = 10000, g_dumpMode = 1;
+DWORD g_ringProbe = 1, g_ringNudge = 1, g_ringWaitMs = 1500, g_ringNudgeMs = 24;
+volatile LONG* g_frames_ptr = nullptr;
+LONG g_frames_arm = 0;   // HANG-3, see the bridge-ring block
 DWORD g_armedAt = 0;   // tick count when the watchdog first had frames to watch
 typedef LONG(NTAPI* NtGetNextThreadFn)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
 typedef BOOL(WINAPI* QueryThreadCycleTimeFn)(HANDLE, PULONG64);
@@ -635,6 +641,41 @@ void PutSuspendHistory(const char* prefix) {
 }
 }  // namespace
 
+// FIX-HANG-3b: a hang_* value from the environment (GTA2DX9_<KEY>, upper case: a Proton launcher sets those more easily than a file
+// edit), else [devtools], else the same key on a line of its own anywhere in the ini (a key a script appended under the wrong
+// section header used to be ignored without a word), else the default. Allocates: Init only.
+DWORD ConfigValue(const char* key, DWORD def, const char* ini) {
+    char envName[64] = "GTA2DX9_";
+    size_t k = 8;
+    for (const char* p = key; *p && k + 1 < sizeof(envName); ++p) envName[k++] = static_cast<char>(*p >= 'a' && *p <= 'z' ? *p - 32 : *p);
+    envName[k] = 0;
+    char buf[32];
+    if (GetEnvironmentVariableA(envName, buf, sizeof(buf)) && buf[0]) return static_cast<DWORD>(strtoul(buf, nullptr, 10));
+    const UINT v = GetPrivateProfileIntA("devtools", key, 0xFFFFFFFFu, ini);
+    if (v != 0xFFFFFFFFu) return v;
+    HANDLE f = CreateFileA(ini, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return def;
+    LARGE_INTEGER size = {};
+    GetFileSizeEx(f, &size);
+    DWORD result = def;
+    if (size.QuadPart > 0 && size.QuadPart < (8 << 20)) {
+        char* text = static_cast<char*>(malloc(static_cast<size_t>(size.QuadPart) + 1));
+        DWORD got = 0;
+        if (text && ReadFile(f, text, static_cast<DWORD>(size.QuadPart), &got, nullptr)) {
+            text[got] = 0;
+            const size_t kl = strlen(key);
+            for (char* line = text; line && *line;) {
+                char* nl = strchr(line, '\n');
+                if (_strnicmp(line, key, kl) == 0 && line[kl] == '=') { result = static_cast<DWORD>(strtoul(line + kl + 1, nullptr, 10)); }
+                line = nl ? nl + 1 : nullptr;
+            }
+        }
+        free(text);
+    }
+    CloseHandle(f);
+    return result;
+}
+
 // ---- Init -------------------------------------------------------------------------------------------
 void Init() {
     g_pid = GetCurrentProcessId();
@@ -651,14 +692,21 @@ void Init() {
         strncpy(ini, g_exeDir, sizeof(ini) - 20);
         ini[sizeof(ini) - 20] = 0;
         strcat(ini, "gta2dx9.ini");
-        g_killMs = GetPrivateProfileIntA("devtools", "hang_kill_ms", 6000, ini);
-        g_busyKillMs = GetPrivateProfileIntA("devtools", "hang_busy_kill_ms", 60000, ini);
-        g_lateKillMs = GetPrivateProfileIntA("devtools", "hang_late_kill_ms", 10000, ini);
+        g_killMs = ConfigValue("hang_kill_ms", 6000, ini);
+        g_busyKillMs = ConfigValue("hang_busy_kill_ms", 60000, ini);
+        g_lateKillMs = ConfigValue("hang_late_kill_ms", 10000, ini);
+        g_armCfg = ConfigValue("hang_arm_frames", 450, ini);
+        g_bridgeWait = ConfigValue("hang_bridge_wait", 1, ini);
         g_dumpMode = GetPrivateProfileIntA("devtools", "hang_dump", 1, ini);
+        g_ringProbe = GetPrivateProfileIntA("devtools", "bridge_ring_probe", 1, ini);
+        g_ringNudge = GetPrivateProfileIntA("devtools", "bridge_ring_nudge", 1, ini);
+        g_ringWaitMs = GetPrivateProfileIntA("devtools", "bridge_ring_wait_ms", 1500, ini);
+        g_ringNudgeMs = GetPrivateProfileIntA("devtools", "bridge_ring_nudge_ms", 24, ini);
         g_safeSuspend = GetPrivateProfileIntA("devtools", "mss_safe_suspend", 1, ini) != 0;
     }
     g_mainLog = static_cast<HANDLE>(LogOsHandle());
     HMODULE nt = GetModuleHandleA("ntdll.dll");
+    g_isWine = nt && GetProcAddress(nt, "wine_get_version") != nullptr;
     if (nt) g_waitAlert = reinterpret_cast<uintptr_t>(GetProcAddress(nt, "NtWaitForAlertByThreadId"));
     if (nt) {
         const char* names[5] = {"NtWaitForSingleObject", "NtWaitForMultipleObjects", "NtDelayExecution", "NtSignalAndWaitForSingleObject", "NtWaitForMultipleObjects32"};
@@ -672,8 +720,8 @@ void Init() {
     PrepareDumper();
     g_trampResume = HookStub("NtResumeThread", reinterpret_cast<void*>(&HookResume), &g_stubResume, g_origResume);
     g_trampSuspend = HookStub("NtSuspendThread", reinterpret_cast<void*>(&HookSuspend), &g_stubSuspend, g_origSuspend);
-    Log("crash safe: fatal log %s, stall limit %lu ms (%lu ms while the Remix server is busy), hang dump mode %lu, NtGetNextThread %s",
-        g_fatalFile != INVALID_HANDLE_VALUE ? "open" : "NOT open", static_cast<unsigned long>(g_killMs),
+    Log("crash safe: %sfatal log %s, stall limit %lu ms (%lu ms while the Remix server is busy), hang dump mode %lu, NtGetNextThread %s",
+        g_isWine ? "under Wine, " : "", g_fatalFile != INVALID_HANDLE_VALUE ? "open" : "NOT open", static_cast<unsigned long>(g_killMs),
         static_cast<unsigned long>(g_busyKillMs), static_cast<unsigned long>(g_dumpMode), g_ntGetNextThread ? "found" : "missing");
 }
 
@@ -807,6 +855,8 @@ void FatalException(const char* why, EXCEPTION_POINTERS* info) {
     for (;;) Sleep(1000);
 }
 
+namespace { void PutRingState(const char* prefix); }
+
 void HangExit(HANDLE gameThread, DWORD idleMs, const char* why) {
     EnterReport();
     CollectModules();
@@ -863,6 +913,7 @@ void HangExit(HANDLE gameThread, DWORD idleMs, const char* why) {
         Put(" ms, user time "); Dec(((static_cast<int64_t>(ut.dwHighDateTime) << 32) | ut.dwLowDateTime) / 10000); Put(" ms");
         LineEnd();
     }
+    PutRingState("HANG: ");
     PutLogTail("HANG: ", "rtx-remix\\logs\\remix-dxvk.log", 3000);
     PutLogTail("HANG: ", "rtx-remix\\logs\\bridge64.log", 2000);
     PutLogTail("HANG: ", "rtx-remix\\logs\\bridge32.log", 1500);
@@ -876,6 +927,214 @@ void HangExit(HANDLE gameThread, DWORD idleMs, const char* why) {
     TerminateProcess(GetCurrentProcess(), 0xDEAD0002);
     for (;;) Sleep(1000);
 }
+
+
+// ---- HANG-3: the Remix bridge's data-ring overwrite wait ----------------------------------------------------------------------
+// r80 soak A: the game thread sat 28 s in bridge_util::NamedSemaphore::wait under Bridge<Device>::syncDataQueue (the lambda
+// handleOverwriteCondition, bridge util_bridgecommand.cpp:77/114 in the shipped Remix Plus 1.5.1 d3d9.dll) called from
+// Command::Command from remixapi_CreateLight, with the server idle ("stopped consuming": it had nothing to consume).
+// The client, about to write over data the server has not read, sets clientDataExpectedPos and waits on dataSemaphore for the
+// server to release it. The server only looks at clientDataExpectedPos AFTER it finishes a command, and releases only when it
+// has passed that position and looped (serverResetPosRequired false). The flag is raised by the client when a write rolls the
+// ring over and lowered by the server when a read does, but the server's SetConfigVariable (and DebugMessage) read their strings
+// with a raw DataQueue::pull that bypasses the lowering: one rollover inside such a read leaves the flag up for good, and from then
+// on every command that starts with the server caught up takes the overwrite wait, which no command is left to release.
+// (docs/hang-bridge-ring.md.) This reads the words the two sides share (offset 0: int64 serverDataPos, 8: int64
+// clientDataExpectedPos, 16: bool serverResetPosRequired; the command queue's two indices at 64 and 192) through a second,
+// read-only view of the Device Client2Server mapping, and does the missing release (bridge_ring_nudge=1): when the client is in the
+// wait and the server has taken every command there is no unread data to protect, so waiting is pointless. A 4 ms poll on a
+// thread of its own; no heap, no lock.
+namespace {
+const volatile LONGLONG* g_ringHdr = nullptr;   // 4096-byte read-only view
+HANDLE g_ringSem = nullptr;
+DWORD g_ringNextTry = 0, g_ringTries = 0;
+char g_ringGuid[40] = {};
+DWORD g_ringSince = 0;              // tick when clientDataExpectedPos was first seen set (0: not set)
+LONGLONG g_ringSinceExpected = -2;
+DWORD g_ringLastLog = 0, g_ringLastSummary = 0, g_ringLongestMs = 0;
+LONG g_ringEpisodes = 0, g_ringNudges = 0, g_ringLongSeen = 0, g_ringStaleFlag = 0, g_ringMissed = 0;
+DWORD g_ringSamples = 0, g_ringWaitSamples = 0, g_ringLaps = 0;
+LONGLONG g_ringLastPos = -1;
+volatile LONG g_ringStop = 0, g_ringRunning = 0;
+HANDLE g_ringThread = nullptr;
+typedef LONG(NTAPI* NtQuerySemaphoreFn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+NtQuerySemaphoreFn g_ntQuerySemaphore = nullptr;
+
+bool RingFindGuid() {
+    static char head[65536];
+    char path[MAX_PATH];
+    size_t k = 0;
+    for (const char* p = g_exeDir; *p && k + 1 < sizeof(path); ++p) path[k++] = *p;
+    for (const char* p = "rtx-remix\\logs\\bridge32.log"; *p && k + 1 < sizeof(path); ++p) path[k++] = *p;
+    path[k] = 0;
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD got = 0;
+    ReadFile(f, head, sizeof(head) - 1, &got, nullptr);
+    CloseHandle(f);
+    head[got] = 0;
+    static const char key[] = "Launching server with GUID ";
+    const char* hit = nullptr;
+    for (DWORD i = 0; i + sizeof(key) + 36 < got; ++i) {
+        if (head[i] == 'L' && memcmp(head + i, key, sizeof(key) - 1) == 0) hit = head + i + sizeof(key) - 1;
+    }
+    if (!hit) return false;
+    for (int i = 0; i < 36; ++i) g_ringGuid[i] = hit[i];
+    g_ringGuid[36] = 0;
+    return true;
+}
+
+void RingName(wchar_t* out, const char* what) {
+    int n = 0;
+    for (const char* p = "DeviceClient2Server"; *p; ++p) out[n++] = static_cast<wchar_t>(*p);
+    for (const char* p = what; *p; ++p) out[n++] = static_cast<wchar_t>(*p);
+    out[n++] = L'_';
+    for (const char* p = g_ringGuid; *p; ++p) out[n++] = static_cast<wchar_t>(*p);
+    out[n] = 0;
+}
+
+// The command queue's two indices (AtomicCircularQueue: offsets 0 and 128 of the queue memory, which starts at kReservedSpace = 64):
+// equal = the server has taken every command the client pushed.
+bool RingQueueEmpty(unsigned* w = nullptr, unsigned* r = nullptr) {
+    const volatile unsigned* q = reinterpret_cast<const volatile unsigned*>(reinterpret_cast<const volatile unsigned char*>(g_ringHdr) + 64);
+    const unsigned a = q[0], b = q[32];
+    if (w) *w = a;
+    if (r) *r = b;
+    return a == b;
+}
+
+LONG RingSemCount() {
+    if (!g_ringSem || !g_ntQuerySemaphore) return -1;
+    struct { ULONG cur, max; } info = {};
+    return g_ntQuerySemaphore(g_ringSem, 0, &info, sizeof(info), nullptr) >= 0 ? static_cast<LONG>(info.cur) : -1;
+}
+
+void PutRingState(const char* prefix) {
+    if (!g_ringHdr) { LineStart(prefix); Put("bridge data ring: not attached"); LineEnd(); return; }
+    const LONGLONG s = g_ringHdr[0], e = g_ringHdr[1];
+    const unsigned f = reinterpret_cast<const volatile unsigned char*>(g_ringHdr)[16];
+    LineStart(prefix); Put("bridge data ring: serverDataPos "); Dec(s); Put(", clientDataExpectedPos "); Dec(e);
+    Put(", serverResetPosRequired "); Dec(f); Put(", dataSemaphore count "); Dec(RingSemCount());
+    { unsigned w = 0, r = 0; const bool em = RingQueueEmpty(&w, &r); Put(", command queue indices "); Dec(w); Put("/"); Dec(r); Put(em ? " (empty: the server took everything)" : " (commands pending)"); }
+    Put(", guid "); Put(g_ringGuid); Put(", server read position laps "); Dec(g_ringLaps); Put(", overwrite waits seen "); Dec(g_ringEpisodes);
+    Put(" (longest "); Dec(g_ringLongestMs); Put(" ms, "); Dec(g_ringLongSeen); Put(" over "); Dec(g_ringWaitMs); Put(" ms), stale flag with the server idle "); Dec(g_ringStaleFlag);
+    Put(", missed releases "); Dec(g_ringMissed); Put(", nudges "); Dec(g_ringNudges); LineEnd();
+}
+
+void RingOpen(DWORD now) {
+    if (g_ringHdr || now < g_ringNextTry || g_ringTries >= 60) return;
+    g_ringNextTry = now + 3000;
+    ++g_ringTries;
+    if (!g_ringGuid[0] && !RingFindGuid()) return;
+    wchar_t name[160];
+    RingName(name, "Channel");
+    HANDLE m = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+    if (!m) return;
+    void* v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 4096);
+    CloseHandle(m);
+    if (!v) return;
+    RingName(name, "Semaphore");
+    g_ringSem = OpenSemaphoreW(SEMAPHORE_MODIFY_STATE | 0x0001 /*SEMAPHORE_QUERY_STATE*/ | SYNCHRONIZE, FALSE, name);
+    g_ringHdr = static_cast<const volatile LONGLONG*>(v);
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    if (nt) g_ntQuerySemaphore = reinterpret_cast<NtQuerySemaphoreFn>(GetProcAddress(nt, "NtQuerySemaphore"));
+    if (InterlockedCompareExchange(&g_reporting, 1, 0) == 0) {
+        g_reportingTid = GetCurrentThreadId();
+        PutRingState("BRIDGE-RING: attached: ");
+        Flush();
+        g_reportingTid = 0;
+        InterlockedExchange(&g_reporting, 0);
+    }
+}
+
+// One 4 ms tick.
+void RingTick(DWORD now, DWORD gameIdleMs) {
+    RingOpen(now);
+    if (!g_ringHdr) return;
+    const LONGLONG s = g_ringHdr[0], e = g_ringHdr[1];
+    const unsigned f = reinterpret_cast<const volatile unsigned char*>(g_ringHdr)[16];
+    ++g_ringSamples;
+    if (g_ringLastPos >= 0 && s >= 0 && s < g_ringLastPos - 1000000) ++g_ringLaps;   // the server's read position wrapped
+    if (s >= 0) g_ringLastPos = s;
+    if (now - g_ringLastSummary >= 30000) {
+        g_ringLastSummary = now;
+        if (InterlockedCompareExchange(&g_reporting, 1, 0) == 0) {
+            g_reportingTid = GetCurrentThreadId();
+            PutRingState("BRIDGE-RING: summary: ");
+            Flush();
+            g_reportingTid = 0;
+            InterlockedExchange(&g_reporting, 0);
+        }
+    }
+    if (e == -1) {
+        if (g_ringSince) {   // an episode ended
+            const DWORD d = now - g_ringSince;
+            if (d > g_ringLongestMs) g_ringLongestMs = d;
+        }
+        g_ringSince = 0;
+        return;
+    }
+    ++g_ringWaitSamples;
+    if (!g_ringSince || e != g_ringSinceExpected) { g_ringSince = now; g_ringSinceExpected = e; ++g_ringEpisodes; return; }
+    const DWORD waited = now - g_ringSince;
+    // The server releases the semaphore after a command, when serverDataPos has passed the expected position and it has looped.
+    // With every pushed command taken there is no unread data left to protect (the batch the client is writing cannot be read yet),
+    // so the wait is pointless: the release was missed, or the flag is stale.
+    const bool queueEmpty = RingQueueEmpty();
+    const bool released = s > e && !f;
+    const bool stale = queueEmpty && f;
+    if (waited >= g_ringNudgeMs && g_ringNudge && (queueEmpty || released) && g_ringSem && RingSemCount() == 0 && g_ringHdr[1] == e) {
+        if (ReleaseSemaphore(g_ringSem, 1, nullptr)) {
+            InterlockedIncrement(&g_ringNudges);
+            if (stale) InterlockedIncrement(&g_ringStaleFlag); else InterlockedIncrement(&g_ringMissed);
+            const bool log = g_ringNudges <= 20 || (g_ringNudges % 50) == 0;
+            if (log && InterlockedCompareExchange(&g_reporting, 1, 0) == 0) {
+                g_reportingTid = GetCurrentThreadId();
+                PutRingState("BRIDGE-RING: nudge: ");
+                LineStart("BRIDGE-RING: released dataSemaphore for the server (nudge #"); Dec(g_ringNudges); Put(") after "); Dec(waited); Put(" ms (game idle "); Dec(gameIdleMs);
+                Put(stale ? " ms): the server took every command and the resetPos flag is stale" : " ms): the server's release condition was already true");
+                LineEnd();
+                Flush();
+                g_reportingTid = 0;
+                InterlockedExchange(&g_reporting, 0);
+            }
+            Sleep(2);
+            // The client may have left the wait by itself an instant before: then the token is stale and the next wait would pass at once.
+            if (g_ringHdr[1] == -1 && RingSemCount() > 0) WaitForSingleObject(g_ringSem, 0);
+            g_ringSince = 0;
+            return;
+        }
+    }
+    if (waited >= g_ringWaitMs && now - g_ringLastLog >= 2000) {
+        g_ringLastLog = now;
+        ++g_ringLongSeen;
+        if (InterlockedCompareExchange(&g_reporting, 1, 0) == 0) {
+            g_reportingTid = GetCurrentThreadId();
+            PutRingState("BRIDGE-RING: client waiting: ");
+            LineStart("BRIDGE-RING: client in the data-ring overwrite wait for "); Dec(waited); Put(" ms (game idle "); Dec(gameIdleMs);
+            Put(released ? " ms): the release condition is true, the release was missed"
+                         : stale ? " ms): the server took every command and the flag is stale"
+                                 : queueEmpty ? " ms): the server took every command" : " ms): the server is still busy or behind");
+            LineEnd();
+            Flush();
+            g_reportingTid = 0;
+            InterlockedExchange(&g_reporting, 0);
+        }
+    }
+}
+
+DWORD WINAPI RingThread(LPVOID) {
+    NameThisThread("bridge ring");
+    while (!g_ringStop) {
+        Sleep(4);
+        if (!g_ringProbe || !g_beat || !g_frames_ptr || *g_frames_ptr < g_frames_arm) continue;   // start-up is not watched
+        const DWORD beat = *g_beat;
+        RingTick(GetTickCount(), beat ? GetTickCount() - beat : 0);
+    }
+    InterlockedExchange(&g_ringRunning, 0);
+    return 0;
+}
+}  // namespace
 
 // ---- the stall watchdog: a thread of its own that never touches the process heap -------------------------------
 namespace {
@@ -906,6 +1165,65 @@ bool InHandleWait(HANDLE game) {
     if (!Snapshot(game, &c, nullptr)) return false;
     for (int i = 0; i < 5; ++i)
         if (g_waitStubs[i] && c.Eip >= g_waitStubs[i] && c.Eip < g_waitStubs[i] + 0x30) return true;
+    return false;
+}
+
+// A generic image-range lookup in the loader's list (no lock, no heap); cached once found.
+bool FindImage(const wchar_t* want, unsigned wantLen, uintptr_t* base, uintptr_t* end) {
+    if (*base) return true;
+    uintptr_t peb = 0;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(peb));
+    if (!Readable(reinterpret_cast<void*>(peb), 0x10)) return false;
+    const uintptr_t ldr = *reinterpret_cast<const uintptr_t*>(peb + 0x0C);
+    if (!Readable(reinterpret_cast<void*>(ldr), 0x20)) return false;
+    const uintptr_t head = ldr + 0x14;
+    uintptr_t e = *reinterpret_cast<const uintptr_t*>(head);
+    for (int guard = 0; e && e != head && guard < 1024; ++guard) {
+        if (!Readable(reinterpret_cast<void*>(e - 8), 0x40)) return false;
+        const uint8_t* entry = reinterpret_cast<const uint8_t*>(e - 8);
+        const unsigned len = *reinterpret_cast<const uint16_t*>(entry + 0x2C) / 2;
+        const wchar_t* nm = *reinterpret_cast<const wchar_t* const*>(entry + 0x30);
+        if (len == wantLen && nm && Readable(nm, len * 2)) {
+            bool same = true;
+            for (unsigned i = 0; i < len; ++i) { wchar_t c = nm[i]; if (c >= 'A' && c <= 'Z') c += 32; if (c != want[i]) same = false; }
+            if (same) {
+                *base = *reinterpret_cast<const uint32_t*>(entry + 0x18);
+                *end = *base + *reinterpret_cast<const uint32_t*>(entry + 0x20);
+                return true;
+            }
+        }
+        e = *reinterpret_cast<const uintptr_t*>(e);
+        if (!Readable(reinterpret_cast<void*>(e), 8)) return false;
+    }
+    return false;
+}
+uintptr_t g_bridgeBase = 0, g_bridgeEnd = 0;
+
+// The game thread is inside a call into the Remix bridge client (d3d9.dll: Present/EndScene and every other D3D call), in any wait
+// there. The wait stubs above only match on Windows; under Wine/Proton the thread sits in a kernelbase/ntdll wait of its own, and
+// every slow Present (a throttled vGPU, a shader compile) looked like a hang. The bridge's frames are on the stack: the exact frame
+// chain first, then the live part of the stack. A thread waiting for a critical section / SRW lock (NtWaitForAlertByThreadId) is not
+// waiting for the server and does not count.
+bool InBridgeCall(HANDLE game) {
+    static const wchar_t kName[] = L"d3d9.dll";
+    if (!FindImage(kName, 8, &g_bridgeBase, &g_bridgeEnd)) return false;
+    CONTEXT c = {};
+    if (!Snapshot(game, &c, nullptr)) return false;
+    if (g_waitAlert && c.Eip >= g_waitAlert && c.Eip < g_waitAlert + 0x30) return false;
+    uintptr_t bp = c.Ebp;
+    for (int k = 0; k < 24; ++k) {
+        if (!Readable(reinterpret_cast<const void*>(bp), 8) || (bp & 3)) break;
+        const uint32_t* f = reinterpret_cast<const uint32_t*>(bp);
+        if (f[1] >= g_bridgeBase && f[1] < g_bridgeEnd) return true;
+        if (f[0] <= bp) break;
+        bp = f[0];
+    }
+    for (int i = 0; i < 512; ++i) {
+        const uintptr_t at = (c.Esp & ~static_cast<uintptr_t>(3)) + static_cast<uintptr_t>(i) * 4;
+        if (!Readable(reinterpret_cast<const void*>(at), 4)) break;
+        const uint32_t w = *reinterpret_cast<const uint32_t*>(at);
+        if (w >= g_bridgeBase && w < g_bridgeEnd && IsReturnAddress(w)) return true;
+    }
     return false;
 }
 
@@ -967,12 +1285,15 @@ DWORD WINAPI WatchdogThread(LPVOID) {
         // Only the first two minutes of frames get the long allowance (a cold shader cache); after that the Remix server being busy
         // (it always is) buys hang_late_kill_ms, ~10 s: r80 froze 28 s in a present wait with the server working.
         const DWORD limit = GetTickCount() - g_armedAt < 120000 ? g_busyKillMs : g_lateKillMs;
-        const bool maybeRemix = idle < limit && InHandleWait(game) && ServerBusy();   // ServerBusy sleeps 500 ms
+        // A kernel handle wait (the Windows signature) or any wait inside a bridge call (the Proton one). A server whose pid was never found
+        // (Wine's process tree differs) cannot be asked, and gets the benefit of the doubt; a known one must show CPU progress.
+        const bool remixWait = idle < limit && (InHandleWait(game) || (g_bridgeWait && InBridgeCall(game)));
+        const bool maybeRemix = remixWait && (g_bridgeWait ? (g_serverPid == 0 || g_isWine || ServerBusy()) : ServerBusy());   // ServerBusy sleeps 500 ms
         if (*g_beat != beat) continue;                  // it came back meanwhile
         if (g_stopWatch) break;
         if (maybeRemix) continue;
         g_histN = g_histN;   // (the history is read by HangExit below)
-        HangExit(game, GetTickCount() - beat, idle >= limit ? "past the limit even waiting on a handle with the Remix server busy"
+        HangExit(game, GetTickCount() - beat, idle >= limit ? "past the limit even waiting in a call into the Remix bridge with the server busy"
                                                                     : "not a wait on the Remix server (a lock, a spin or a dead server)");
     }
     CloseHandle(game);
@@ -985,7 +1306,15 @@ void StartWatchdog(bool (*byDesign)(), volatile LONG* frames, LONG armAfterFrame
     if (g_watchThread || !g_beat || !g_gameTid) return;
     g_byDesign = byDesign;
     g_frames = frames;
-    g_armFrames = armAfterFrames;
+    g_armFrames = g_armCfg ? static_cast<LONG>(g_armCfg) : armAfterFrames;
+    g_frames_ptr = frames;
+    g_frames_arm = armAfterFrames;
+    if (g_ringProbe && !g_ringThread) {
+        g_ringStop = 0;
+        InterlockedExchange(&g_ringRunning, 1);
+        g_ringThread = CreateThread(nullptr, 64 * 1024, RingThread, nullptr, 0, nullptr);
+        if (!g_ringThread) InterlockedExchange(&g_ringRunning, 0);
+    }
     g_stopWatch = 0;
     InterlockedExchange(&g_watchRunning, 1);
     g_watchThread = CreateThread(nullptr, 64 * 1024, WatchdogThread, nullptr, 0, nullptr);
@@ -994,6 +1323,12 @@ void StartWatchdog(bool (*byDesign)(), volatile LONG* frames, LONG armAfterFrame
 
 void Shutdown() {
     g_stopWatch = 1;
+    g_ringStop = 1;
+    if (g_ringThread) {
+        for (int i = 0; i < 50 && g_ringRunning; ++i) Sleep(2);
+        CloseHandle(g_ringThread);
+        g_ringThread = nullptr;
+    }
     UnhookStubs();
     Sleep(20);   // a call that already entered a hook leaves it (its trampoline stays allocated)
     if (g_watchThread) {
