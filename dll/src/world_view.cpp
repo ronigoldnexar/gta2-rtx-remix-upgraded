@@ -3087,6 +3087,27 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
             transitionPlayerX0_ = locatedX_; transitionPlayerZ0_ = locatedZ_;
             transitionTarget0_ = target.position;
             transitionTargetYaw0_ = target.yaw;
+            // QA5090-TDR-3 (r110 br8h_06): after a warp seen in the classic view the game's camera stayed over the old
+            // spot (~90 tiles away) for seconds, so the next V moved from there, faster than the Remix cut guard allows,
+            // and the guard let one camera cut through (the cut that lost the GPU). A classic start pose more than
+            // [camera] classic_stale_snap tiles (10) across from him is taken as stale and moved over him (its height
+            // and look kept): the move starts above him. GTA2DX9_CLASSIC_STALE_SNAP=0 or classic_stale_snap=0: as before.
+            if (transitionFromClassic_ && locatedValid_) {
+                static float snapTiles = -1.0f;
+                if (snapTiles < 0.0f) {
+                    char b[16] = {};
+                    snapTiles = GetEnvironmentVariableA("GTA2DX9_CLASSIC_STALE_SNAP", b, sizeof b) ? static_cast<float>(atof(b))
+                                                                                                    : ViewModes().classicStaleSnap;
+                    if (snapTiles < 0.0f) snapTiles = 0.0f;
+                }
+                const float ox = locatedX_ - transitionFrom_.position.x, oz = locatedZ_ - transitionFrom_.position.z;
+                const float off = std::sqrt(ox * ox + oz * oz);
+                if (snapTiles > 0.0f && off > snapTiles) {
+                    Log("view: the classic camera is %.1f tiles from him (stale after a jump): the move starts over him", off);
+                    transitionFrom_.position.x += ox;
+                    transitionFrom_.position.z += oz;
+                }
+            }
             // FIX-CAMERA-5 (feel23): between the two street views (third <-> first) the move is
             // short (the classic -> third move is the reference for how a switch should feel); a
             // 1.4 s glide from the chase eye into the cab at speed left the player with neither view.
