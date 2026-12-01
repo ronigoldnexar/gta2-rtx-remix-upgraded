@@ -687,17 +687,22 @@ their own materials:
 - each material is a matte paint of the colour (albedo 0.55 of it; the faint lines darker) plus a low emission;
 - 20 risk colours and their pale variants, violet, mint and red, each in 7 brightness steps.
 
-Four findings on the 6000 (Wine, DLSS-RR) decided the form:
+Five findings on the 6000 (Wine, DLSS-RR) decided the form:
 
 1. Untextured materials with no instance draw state were never seen: only their light on the road showed (runs
-   adviz_rn3 to rn7). The materials carry a white 4x4 albedo texture and the draw call's alpha state. Each draw
-   gets the wet layer's opaque instance state (`remix_wet.cpp` Draw). With that the strips render (adviz_rn8).
-2. Strong emission washed them white (adviz_rr1, rr3). Hence the paint plus low emission.
-3. They go out as one still mesh per layer, one surface per material: the band, modes and trail in one, the
+   adviz_rn3 to rn7). Each material now carries a texture, and each draw gets the wet layer's opaque instance
+   state (`remix_wet.cpp` Draw). With that the strips render (adviz_rn8).
+2. **The albedo texture is the colour.** With an albedo texture set, Remix takes the paint from the texture and
+   ignores `albedoConstant`. A white 4x4 texture made every strip white paint under the street lamps (adviz_rr1
+   to rr7: near-white whatever the risk). Each palette colour now gets its own 4x4 texture
+   (`gta2dx9_cache/adviz_<rrggbb>.dds`). The band is a saturated paint (#1FD8A4 at 0.85) with emission <= ~0.1.
+   Mint, amber and red are each clearly distinct at night (adviz_rc1, `viz_force_risk` 10 / 62 / 95).
+3. Strong emission washed the strips white too. Hence the paint plus low emission.
+4. They go out as one still mesh per layer, one surface per material: the band, modes and trail in one, the
    destination in another. A mesh is rebuilt only on a new BADAS output, a risk step, the car 0.4 block on, a turn
    or day/night change, or once a second, and drawn once a frame. This keeps Ray Reconstruction's history.
    Per-segment instances smeared. The hazard ring is still per-frame instances.
-4. The mesh's vertex arrays must live until `CreateMesh` returns. adviz_rr1 freed them first, and the bridge
+5. The mesh's vertex arrays must live until `CreateMesh` returns. adviz_rr1 freed them first, and the bridge
    faulted in d3d9.dll.
 
 The strips are lifted 0.08 block (`viz_remix_lift_milli`).
@@ -712,7 +717,7 @@ The strips are lifted 0.08 block (`viz_remix_lift_milli`).
 | `viz_long` | 1 | the violet past path |
 | `viz_route` | 1 | the band continues along the route; the destination ring, column and pin |
 | `viz_hazard` | 1 | hazard ring, BRAKING pill |
-| `viz_hud` | 1 | the HUD (and the modern HUD's step aside) |
+| `viz_hud` | 1 | the HUD (and the modern HUD's step aside); sized 1.4x the window height / 720 |
 | `viz_classic` | 1 | the chip in the classic view |
 | `viz_camera` | 2 | 0 off, 1 cinematic, 2 Auto Drive view, 3 low chase, 4 orbit, 5 side, 6 front |
 | `viz_camera_key` | K | cycles the camera |
@@ -730,6 +735,7 @@ Developer keys, read live, with no ini lines:
 - `viz_remix_state=0|1|2`: the instance draw state.
 - `viz_remix_test=1`: a standing panel 4 blocks ahead.
 - `viz_screen=1`: the band in screen space.
+- `viz_force_risk=<percent>`: the shown risk held there, for colour checks; -1 off.
 
 Environment variables:
 
@@ -753,8 +759,9 @@ Run it with `AD_EXTRA=badas` for a simulated BADAS brake, and with `GTA2DX9_AD_V
 
 ### Open
 
-- Not yet seen with live model output in the picture. The interface is the merged `badas_link.h`, and with no
-  server running the panel reads BADAS OFFLINE.
+- Live model output (`tools/badas_drive/server.py` on Tokyo, venv `/mnt/gta2/badas_drive/venv`, one server per
+  game: two renderers on one port restart each other's stream and get no answers) drives the band and the panel
+  in runs adlive_d2 and adlive_a4. The scripted chain often ends in first person or classic, between legs.
 - Under Remix the hazard ring is per-frame instances and may smear under RR.
 - The Remix brightness ladder was tuned at night.
 - The MAX box shows Auto Drive's cruise speed (GTA2 has no speed limits).
