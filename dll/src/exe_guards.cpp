@@ -298,6 +298,41 @@ __asm__(
     );
 #endif
 
+
+// FUN_0043ECC0 (the ped control tick) at 0x43ED37: mov byte [ecx+0x64], bl with ecx = [ped+0x15C], the ped's weapon
+// inventory. A ped the game removed (FUN_0043E650, then FUN_004354C0 frees the inventory) and then respawned as the
+// player has none: C0000005 at gta2.exe+0x3ED37 reading 0x64. Skips the store when it is null.
+extern "C" {
+uintptr_t s_ctlResume = 0x0043ED40;
+volatile long g_ctlNoWeapons = 0;
+}
+#ifdef _MSC_VER
+static __declspec(naked) void PedCtlThunk() {
+    __asm {
+        test ecx, ecx
+        jz none
+        mov byte ptr [ecx + 0x64], bl
+    none:
+        mov ecx, dword ptr [esi + 0x168]
+        jmp dword ptr [s_ctlResume]
+    }
+}
+#else
+extern "C" void PedCtlThunk();
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    "_PedCtlThunk:\n"
+    "    test ecx, ecx\n"
+    "    jz 1f\n"
+    "    mov byte ptr [ecx + 0x64], bl\n"
+    "1:\n"
+    "    mov ecx, dword ptr [esi + 0x168]\n"
+    "    jmp dword ptr [_s_ctlResume]\n"
+    ".att_syntax prefix\n"
+    );
+#endif
+
 // Trace of the calls that end a ped's life (GTA2DX9_PED_TRACE=1): the game's kill-and-remove FUN_0043E650 and
 // the physics release FUN_00435F70, each logged with the callers when the ped is the player's.
 extern "C" {
@@ -403,12 +438,12 @@ void PedLine(const char* what, const uint8_t* ped, const uintptr_t* stack) {
     if (!mine) { ++other; return; }
     char callers[256];
     Callers(stack, callers, sizeof callers);
-    gta2dx9::Log("pedtrace: %s the PLAYER's ped %p: state %d sub %d pending %d, phys %08X veh %08X, +0x234 %u +0x21C %08X +0x20E %u +0x240 %d +0x238 %d; "
+    gta2dx9::Log("pedtrace: %s the PLAYER's ped %p: state %d sub %d pending %d, phys %08X veh %08X, +0x234 %u +0x21C %08X +0x20E %u +0x240 %d +0x238 %d weapons %08X; "
         "player object +0x28 %u +0x2C %u (%ld other peds so far) callers %s",
         what, ped, *reinterpret_cast<const int32_t*>(ped + 0x278), *reinterpret_cast<const int32_t*>(ped + 0x27C),
         *reinterpret_cast<const int32_t*>(ped + 0x280), *reinterpret_cast<const unsigned*>(ped + 0x168),
         *reinterpret_cast<const unsigned*>(ped + 0x16C), *(ped + 0x234), *reinterpret_cast<const unsigned*>(ped + 0x21C),
-        *reinterpret_cast<const uint16_t*>(ped + 0x20E), *reinterpret_cast<const int32_t*>(ped + 0x240), *reinterpret_cast<const int32_t*>(ped + 0x238),
+        *reinterpret_cast<const uint16_t*>(ped + 0x20E), *reinterpret_cast<const int32_t*>(ped + 0x240), *reinterpret_cast<const int32_t*>(ped + 0x238), *reinterpret_cast<const unsigned*>(ped + 0x15C),
         *reinterpret_cast<const uint8_t*>(player + 0x28), *reinterpret_cast<const uint16_t*>(player + 0x2C), other, callers);
 }
 }  // namespace
@@ -419,11 +454,12 @@ extern "C" void __cdecl PedRespawnNoPhysics(uint8_t* ped) {
     InterlockedIncrement(&g_respawnNoPhysics);
     const uintptr_t player = GamePlayerObjectNow();
     gta2dx9::Log("guard: the respawn of ped %p (%s) found no physics object: state %d sub %d, +0x234 %u +0x21C %08X, player object +0x28 %u +0x2C %u; "
-        "asking the game's allocator for one at %.2f,%.2f,%.2f",
+        "weapons %08X veh %08X; asking the game's allocator for one at %.2f,%.2f,%.2f",
         ped, reinterpret_cast<uintptr_t>(ped) == GamePlayerPedNow() ? "the player's" : "not the game's player ped",
         *reinterpret_cast<const int32_t*>(ped + 0x278), *reinterpret_cast<const int32_t*>(ped + 0x27C), *(ped + 0x234),
         *reinterpret_cast<const unsigned*>(ped + 0x21C), player ? *reinterpret_cast<const uint8_t*>(player + 0x28) : 0u,
         player ? *reinterpret_cast<const uint16_t*>(player + 0x2C) : 0u,
+        *reinterpret_cast<const unsigned*>(ped + 0x15C), *reinterpret_cast<const unsigned*>(ped + 0x16C),
         *reinterpret_cast<const int32_t*>(ped + 0x1AC) / 16384.0, *reinterpret_cast<const int32_t*>(ped + 0x1B0) / 16384.0,
         *reinterpret_cast<const int32_t*>(ped + 0x1B4) / 16384.0);
 }
@@ -484,6 +520,11 @@ void ExeGuardsInstall() {
         } else {
             Log("patch: player respawn guard off (GTA2DX9_RESPAWN_GUARD=0)");
         }
+        if (on) {
+            static const uint8_t kCtl[9] = {0x88, 0x59, 0x64, 0x8B, 0x8E, 0x68, 0x01, 0x00, 0x00};   // mov [ecx+0x64], bl / mov ecx, [esi+0x168]
+            Detour(0x0043ED37, kCtl, sizeof(kCtl), 9, reinterpret_cast<const void*>(&PedCtlThunk),
+                   "ped control tick: no weapon inventory (a removed ped respawned as the player) skips the store");
+        }
         if (GetEnvironmentVariableA("GTA2DX9_PED_TRACE", v, sizeof v) && v[0] == '1') {
             static const uint8_t kKill[9] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0x40, 0x02, 0x00, 0x00};
             static const uint8_t kFree[9] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0x68, 0x01, 0x00, 0x00};
@@ -520,6 +561,19 @@ bool ExeGuardsGridNode(const void* p, int which) {
     return false;
 }
 
+void ExeGuardsOnPedDeath(void* p) {
+    static int on = -1;
+    if (on < 0) { char v[8] = {}; on = !(GetEnvironmentVariableA("GTA2DX9_CORPSE_CLAMP", v, sizeof v) && v[0] == '0'); }
+    const uintptr_t ped = reinterpret_cast<uintptr_t>(p);
+    if (!on || ped < 0x10000 || ped != GamePlayerPedNow()) return;
+    uint16_t* timer = reinterpret_cast<uint16_t*>(ped + 0x20E);
+    if (*timer > 120 && *timer < 0x270F) {
+        static long n = 0;
+        if (n++ < 20) Log("guard: the player's ped dies with +0x20E at %u (state %d): brought down to 120 (corpse timeout is 200)", *timer, *reinterpret_cast<const int32_t*>(ped + 0x278));
+        *timer = 120;
+    }
+}
+
 static volatile DWORD g_testWarpTick = 0;
 void ExeGuardsNoteWarp() { g_testWarpTick = GetTickCount() | 1; }
 
@@ -540,8 +594,9 @@ void ExeGuardsUpdate() {
         if (clampOn < 0) { char v[8] = {}; clampOn = !(GetEnvironmentVariableA("GTA2DX9_CORPSE_CLAMP", v, sizeof v) && v[0] == '0'); }
         const uintptr_t player = clampOn ? GamePlayerObjectNow() : 0;
         const uintptr_t ped = player ? *reinterpret_cast<const uintptr_t*>(player + 0x2C4) : 0;
-        if (ped >= 0x10000 && ped < 0x7FFE0000 && *reinterpret_cast<const uint8_t*>(player + 0x28) &&
-            *reinterpret_cast<const uint16_t*>(player + 0x2C) && *reinterpret_cast<const int32_t*>(ped + 0x278) == 9) {
+        // (not conditioned on +0x28/+0x2C: the ped's own update can run, and remove him, in the tick after the death
+        // handler, before the player object has set its countdown; wf_j: timer 398 at the death of a boarding player)
+        if (ped >= 0x10000 && ped < 0x7FFE0000 && *reinterpret_cast<const int32_t*>(ped + 0x278) == 9) {
             uint16_t* timer = reinterpret_cast<uint16_t*>(ped + 0x20E);
             if (*timer > 120 && *timer < 0x270F) { static long n = 0; if (n++ < 20) Log("guard: wasted player's ped timer +0x20E %u held at 120 (corpse timeout is 200)", *timer); *timer = 120; }
         }
@@ -549,6 +604,29 @@ void ExeGuardsUpdate() {
     if (testMs >= 0) {   // the soak used up its lives: keep them up so the loop can go on
         const uintptr_t player = GamePlayerObjectNow();
         if (player) { int32_t* lives = reinterpret_cast<int32_t*>(player + 0x684); if (*lives >= 0 && *lives < 3) *lives = 5; }
+    }
+    {   // GTA2DX9_TEST_DEATH_ON_BOARDING=1: the player dies (death handler, car-hit cause) the moment his ped is boarding (state 3)
+        static int boardKill = -1;
+        static DWORD lastKill = 0;
+        if (boardKill < 0) { char v[8] = {}; boardKill = GetEnvironmentVariableA("GTA2DX9_TEST_DEATH_ON_BOARDING", v, sizeof v) && v[0] == '1'; }
+        if (boardKill) {
+            const uintptr_t player = GamePlayerObjectNow();
+            if (player) { int32_t* lives = reinterpret_cast<int32_t*>(player + 0x684); if (*lives >= 0 && *lives < 3) *lives = 5; }
+            const uintptr_t ped = GamePlayerPedNow();
+            if (ped >= 0x10000 && ped < 0x7FFE0000 && *reinterpret_cast<const int32_t*>(ped + 0x278) == 3 && GetTickCount() - lastKill > 6000) {
+                lastKill = GetTickCount();
+                *reinterpret_cast<int32_t*>(ped + 0x290) = 1;
+#ifdef _MSC_VER
+                typedef void(__thiscall * DeathFn)(void*);
+#else
+                typedef void(__attribute__((thiscall)) * DeathFn)(void*);
+#endif
+                Log("test: killing the BOARDING player's ped %08X (state 3 sub %d, phys %08X, veh %08X, weapons %08X, +0x20E %u)", static_cast<unsigned>(ped),
+                    *reinterpret_cast<const int32_t*>(ped + 0x27C), *reinterpret_cast<const unsigned*>(ped + 0x168), *reinterpret_cast<const unsigned*>(ped + 0x16C),
+                    *reinterpret_cast<const unsigned*>(ped + 0x15C), *reinterpret_cast<const uint16_t*>(ped + 0x20E));
+                reinterpret_cast<DeathFn>(0x004411B0)(reinterpret_cast<void*>(ped));
+            }
+        }
     }
     if (testMs >= 0 && g_testWarpTick && static_cast<long>(GetTickCount() - g_testWarpTick) >= testMs) {
         g_testWarpTick = 0;
