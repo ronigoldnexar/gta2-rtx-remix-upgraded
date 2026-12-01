@@ -3631,6 +3631,21 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
             propMin = carMin = pedMin = 9.0f; insideFrames = 0;
         }
     }
+    // QA5090-TDR-3 repro (test only): GTA2DX9_REMIX_CUT_STORM=P puts the street-view lens 6 tiles aside for one frame every
+    // P frames (P=1: every other frame), each move a meant jump, so Remix cuts at that pace (a cut a frame at P=1). The
+    // runtime's per-cut micromap swap is then exercised hundreds of times a minute instead of a few times an hour.
+    {
+        static const int stormP = [] { char b[16] = {}; return GetEnvironmentVariableA("GTA2DX9_REMIX_CUT_STORM", b, sizeof b) ? atoi(b) : 0; }();
+        static long stormJumps = 0;
+        if (stormP > 0 && mode != ViewMode::Classic && transitionT_ >= 1.0f && (frameCount_ % (stormP + 1)) == 0) {
+            gta2::Vec3 p = camera_.Position();
+            p.x += 6.0f;
+            camera_.SetPosition(p);
+            shown.position = p;
+            g_cutMeantFrame = frameCount_;
+            if ((++stormJumps % 500) == 1) Log("view: Remix cut storm: %ld jumps (every %d frames)", stormJumps, stormP + 1);
+        }
+    }
     // QA5090-TDR-2 (5090 r50 soak: the GPU lost 0.35 s into a V from classic to third person on foot, 139th switch;
     // nvlddmkm 13 'SM Warp Exception: MMU Fault' on every SM, as on 14 Nov). Remix takes any frame whose camera moved
     // more than rtx.uniqueObjectDistance (1 tile in our rtx.conf) for a camera cut, and on each one it re-creates the
