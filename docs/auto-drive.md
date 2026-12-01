@@ -67,7 +67,12 @@ and does nothing.
   stops the car 0.5 blocks short. One who stays there is crept past at walking pace after 8 s; if the car
   is hurt while it holds for a person (a gang shooting at it), people are ignored for 4 s and it drives on.
 - **Recovery**: wanting to move (target over 0.3 blocks/s, no BADAS brake) and not 0.4 blocks further in
-  3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there.
+  3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there. The same when
+  it is held by a car that does not move: 6 s if that car stands across his way (two cars waiting for each
+  other at a corner), 25 s if it stands in his lane. Backing up is refused with a car or a person within
+  2.2 blocks behind: a start facing away then turns forward at full lock instead, and a car boxed in front
+  and behind nudges forward at walking pace for 2.5 s through the car ahead (the game's physics push it;
+  people still stop him), the way a player gets out of a GTA2 jam.
 - **Off**: J, any arrow, leaving the car, another car, a WASTED/BUSTED beat, or arriving (within 1.2
   blocks of the route's end, under 0.6 blocks/s: `arrived`, shown 5 s).
 - **Keys**: while on, the game's Up/Down/Left/Right and Space are the auto-driver's through the

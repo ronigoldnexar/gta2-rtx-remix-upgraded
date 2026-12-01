@@ -511,6 +511,10 @@ struct Drive {
     double awaySince = -1;
     float offAtPlan = 0;
     double pedHoldSince = -1, pedIgnoreUntil = 0;
+    bool blockerCrossing = false;
+    float blockerSpeed = 0;
+    double carHoldSince = -1;
+    double nudgeUntil = 0;
     int stuckRun = 0;
     double offSince = -1, lastPlan = 0, lastGoalCheck = 0;
     // holds
@@ -724,9 +728,11 @@ float PlanSpeed(double now) {
     // cars and people in the lane ahead
     const float hx = std::sin(d.heading), hy = -std::cos(d.heading);
     const bool pedsIgnored = now < d.pedIgnoreUntil;
+    d.blockerCrossing = false; d.blockerSpeed = 9.0f;
     for (const Other& o : g_others) {
         if (std::fabs(o.z - d.z) > 0.9f) continue;
         if (o.ped && pedsIgnored) continue;
+        if (!o.ped && now < d.nudgeUntil) continue;   // nudging out of a jam: cars are pushed, people still stop him
         const float rx = o.x - d.x, ry = o.y - d.y;
         const float dd = std::hypot(rx, ry);
         if (dd > 12.0f) continue;
@@ -749,7 +755,13 @@ float PlanSpeed(double now) {
         const float reach = o.ped ? 0.75f : 1.15f;   // centre to centre at contact, along the lane
         const float gap = so - r.s - reach;
         const float minGap = (o.ped ? 0.5f : 0.35f) + 0.25f * v;
-        limit(StopSpeed(gap - minGap, o.ped ? 0.0f : along, g_cfg.decel), o.ped ? "pedestrian" : "car ahead");
+        const float lim = StopSpeed(gap - minGap, o.ped ? 0.0f : along, g_cfg.decel);
+        if (!o.ped && lim < vt) {   // the car that holds him: does it cross his way (a car stuck across a junction with him)?
+            const float tx = (bx - ax) / tn, ty = (by - ay) / tn;
+            d.blockerCrossing = std::fabs(o.hx * ty - o.hy * tx) > 0.7f;
+            d.blockerSpeed = o.speed;
+        }
+        limit(lim, o.ped ? "pedestrian" : "car ahead");
     }
     // junctions: traffic lights, then giving way to crossing traffic
     const int phase = g_cfg.lights ? LightPhase() : -1;
@@ -793,6 +805,7 @@ float PlanSpeed(double now) {
         }
         break;   // only the next junction
     }
+    if (now < d.nudgeUntil && vt < 0.8f && strcmp(why, "pedestrian") != 0) { vt = 0.8f; why = "nudging"; }
     // someone standing in the lane for good (a gang member, a crowd): after 8 s creep on at walking pace
     if (!strcmp(why, "pedestrian")) {
         if (d.pedHoldSince < 0) d.pedHoldSince = now;
@@ -831,9 +844,12 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
             const float rx = o.x - d.x, ry = o.y - d.y, along = rx * hx + ry * hy, lat = std::fabs(-rx * hy + ry * hx);
             if (along < -0.3f && along > -2.2f && lat < 0.9f) {
                 // turn forward instead (full lock towards the route) for 1.5 s before backing round is tried again
-                Log("autodrive: something behind at %.1f,%.1f: turning forward instead of backing up", o.x, o.y);
                 d.reverseUntil = now;
                 d.forwardTurnUntil = now + 1.5;
+                // boxed in (stuck or held by a car that does not move, and a car behind too): nudge forward through the
+                // car ahead at a walking pace for 2.5 s, the way a player gets out of a jam (the game's physics push)
+                if (d.stuckRun > 0) d.nudgeUntil = now + 2.5;
+                Log("autodrive: something behind at %.1f,%.1f: %s instead of backing up", o.x, o.y, d.stuckRun > 0 ? "nudging forward" : "turning forward");
                 break;
             }
         }
@@ -1056,8 +1072,23 @@ void AutoDriveUpdate(bool worldLoaded) {
         mode = AutoDriveMode::BadasBrake;
         g_d.anchorT = now;   // braking for BADAS is not being stuck
     }
+    // a deadlock with a car: held by a car standing across his way for 6 s (both waiting for the other at a corner),
+    // or by any car that has not moved for 25 s: back up and plan again, as when stuck
+    bool deadlock = false;
+    if (!strcmp(g_d.hold, "car ahead") && std::fabs(g_d.vf) < 0.2f && g_d.blockerSpeed < 0.2f && !reversing) {
+        if (g_d.carHoldSince < 0) g_d.carHoldSince = now;
+        const double held = now - g_d.carHoldSince;
+        if ((g_d.blockerCrossing && held > 6.0) || held > 25.0) {
+            deadlock = true;
+            g_d.carHoldSince = -1;
+            Log("autodrive: held %.0f s by a car that does not move (%s): backing up", held, g_d.blockerCrossing ? "standing across his way" : "in his lane");
+        }
+    } else if (strcmp(g_d.hold, "car ahead") != 0 || std::fabs(g_d.vf) > 0.5f) {
+        g_d.carHoldSince = -1;
+    }
     // stuck: wanting to move and not getting anywhere for 3 s
-    if (std::hypot(g_d.x - g_d.anchorX, g_d.y - g_d.anchorY) > 0.4f || vt < 0.3f || reversing) {
+    if (deadlock) g_d.anchorT = now - 10.0;   // through the stuck path below
+    if (!deadlock && (std::hypot(g_d.x - g_d.anchorX, g_d.y - g_d.anchorY) > 0.4f || vt < 0.3f || reversing)) {
         g_d.anchorX = g_d.x; g_d.anchorY = g_d.y; g_d.anchorT = now;
         if (!reversing && std::fabs(g_d.vf) > 1.0f) g_d.stuckRun = 0;
     } else if (now - g_d.anchorT > 3.0) {
