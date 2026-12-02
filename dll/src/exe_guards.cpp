@@ -333,6 +333,76 @@ __asm__(
     );
 #endif
 
+
+// The weapon selects of the player object (FUN_004A52B0 one argument, FUN_004A5220 two; __thiscall, ecx = [ped+0x15C], the
+// object that owns the weapons) read [ecx+0x788] first. The mission script's weapon opcode (FUN_004805B0, 0x480553 /
+// 0x480537) hands them the ped's [+0x15C] without a test: gta2.exe+0xA52B8 reading 0x788 (r110) when the ped it names is not
+// the player's (+0x15C is 0 on every ordinary ped). That ped was an NPC in a struct the game had recycled from the removed
+// player's (docs/warp-crash.md, "Third crash"). A null owner is skipped: nothing to select the weapon in.
+extern "C" {
+uintptr_t s_wsel1Resume = 0x004A52B8;
+uintptr_t s_wsel2Resume = 0x004A5226;
+volatile long g_weaponSelectNull = 0;
+}
+#ifdef _MSC_VER
+static __declspec(naked) void WeaponSelect1Thunk() {
+    __asm {
+        test ecx, ecx
+        jz none
+        push esi
+        mov esi, ecx
+        push edi
+        mov edi, dword ptr [esp + 0xC]
+        jmp dword ptr [s_wsel1Resume]
+    none:
+        lock inc dword ptr [g_weaponSelectNull]
+        ret 4
+    }
+}
+static __declspec(naked) void WeaponSelect2Thunk() {
+    __asm {
+        test ecx, ecx
+        jz none
+        push ebx
+        push ebp
+        mov ebp, dword ptr [esp + 0x10]
+        jmp dword ptr [s_wsel2Resume]
+    none:
+        lock inc dword ptr [g_weaponSelectNull]
+        ret 8
+    }
+}
+#else
+extern "C" void WeaponSelect1Thunk();
+extern "C" void WeaponSelect2Thunk();
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    "_WeaponSelect1Thunk:\n"
+    "    test ecx, ecx\n"
+    "    jz 1f\n"
+    "    push esi\n"
+    "    mov esi, ecx\n"
+    "    push edi\n"
+    "    mov edi, dword ptr [esp + 0xC]\n"
+    "    jmp dword ptr [_s_wsel1Resume]\n"
+    "1:\n"
+    "    lock inc dword ptr [_g_weaponSelectNull]\n"
+    "    ret 4\n"
+    "_WeaponSelect2Thunk:\n"
+    "    test ecx, ecx\n"
+    "    jz 2f\n"
+    "    push ebx\n"
+    "    push ebp\n"
+    "    mov ebp, dword ptr [esp + 0x10]\n"
+    "    jmp dword ptr [_s_wsel2Resume]\n"
+    "2:\n"
+    "    lock inc dword ptr [_g_weaponSelectNull]\n"
+    "    ret 8\n"
+    ".att_syntax prefix\n"
+    );
+#endif
+
 // Trace of the calls that end a ped's life (GTA2DX9_PED_TRACE=1): the game's kill-and-remove FUN_0043E650 and
 // the physics release FUN_00435F70, each logged with the callers when the ped is the player's.
 extern "C" {
@@ -520,6 +590,17 @@ void ExeGuardsInstall() {
         } else {
             Log("patch: player respawn guard off (GTA2DX9_RESPAWN_GUARD=0)");
         }
+        {
+            char w[8] = {};
+            if (!(GetEnvironmentVariableA("GTA2DX9_WEAPON_GUARD", w, sizeof w) && w[0] == '0')) {
+                static const uint8_t kSel1[8] = {0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x7C, 0x24, 0x0C};   // push esi / mov esi, ecx / push edi / mov edi, [esp+0xC]
+                static const uint8_t kSel2[6] = {0x53, 0x55, 0x8B, 0x6C, 0x24, 0x10};                // push ebx / push ebp / mov ebp, [esp+0x10]
+                Detour(0x004A52B0, kSel1, sizeof(kSel1), 8, reinterpret_cast<const void*>(&WeaponSelect1Thunk), "weapon select (1 arg): null weapon owner skipped");
+                Detour(0x004A5220, kSel2, sizeof(kSel2), 6, reinterpret_cast<const void*>(&WeaponSelect2Thunk), "weapon select (2 args): null weapon owner skipped");
+            } else {
+                Log("patch: weapon select guard off (GTA2DX9_WEAPON_GUARD=0)");
+            }
+        }
         if (on) {
             static const uint8_t kCtl[9] = {0x88, 0x59, 0x64, 0x8B, 0x8E, 0x68, 0x01, 0x00, 0x00};   // mov [ecx+0x64], bl / mov ecx, [esi+0x168]
             Detour(0x0043ED37, kCtl, sizeof(kCtl), 9, reinterpret_cast<const void*>(&PedCtlThunk),
@@ -578,6 +659,43 @@ static volatile DWORD g_testWarpTick = 0;
 void ExeGuardsNoteWarp() { g_testWarpTick = GetTickCount() | 1; }
 
 void ExeGuardsUpdate() {
+    {   // GTA2DX9_TEST_WEAPON_NULL=1: once, 20 s in, the weapon select the script opcode calls, on an owner that is null
+        static int st = -1;
+        static DWORD t0 = 0;
+        if (st < 0) { char v[8] = {}; st = GetEnvironmentVariableA("GTA2DX9_TEST_WEAPON_NULL", v, sizeof v) && v[0] == '1' ? 0 : 2; t0 = GetTickCount(); }
+        if (st == 0 && GetTickCount() - t0 > 20000 && GamePlayerPedNow()) {
+            st = 1;
+#ifdef _MSC_VER
+            typedef void(__thiscall * SelFn)(void*, int);
+#else
+            typedef void(__attribute__((thiscall)) * SelFn)(void*, int);
+#endif
+            Log("test: calling the weapon select FUN_004A52B0 with a null owner");
+            reinterpret_cast<SelFn>(0x004A52B0)(nullptr, 5);
+            Log("test: the weapon select returned (%ld skipped so far)", static_cast<long>(g_weaponSelectNull));
+        }
+    }
+    // FIX-CRASH-WEAPONS watcher: the player's ped must name the player object ([ped+0x15C], set by FUN_00435C40 when the
+    // player is made). When it does not (r110: gta2.exe+0xA52B8 reading 0x788, the weapon select reading [[ped+0x15C]+0x788]
+    // with 0), say so once per change, with what the ped looks like then.
+    {
+        static uintptr_t lastPed = 0, lastLink = ~0u;
+        const uintptr_t player = GamePlayerObjectNow();
+        const uintptr_t ped = player ? *reinterpret_cast<const uintptr_t*>(player + 0x2C4) : 0;
+        if (ped >= 0x10000 && ped < 0x7FFE0000) {
+            const uintptr_t link = *reinterpret_cast<const uintptr_t*>(ped + 0x15C);
+            if (ped != lastPed || link != lastLink) {
+                static long n = 0;
+                if ((link != player) && n++ < 40)
+                    gta2dx9::Log("watch: the player's ped %08X has +0x15C %08X, the player object is %08X: state %d sub %d +0x234 %u +0x21C %08X phys %08X +0x238 %d +0x240 %d wasted %u",
+                        static_cast<unsigned>(ped), static_cast<unsigned>(link), static_cast<unsigned>(player), *reinterpret_cast<const int32_t*>(ped + 0x278),
+                        *reinterpret_cast<const int32_t*>(ped + 0x27C), *(reinterpret_cast<const uint8_t*>(ped) + 0x234), *reinterpret_cast<const unsigned*>(ped + 0x21C),
+                        *reinterpret_cast<const unsigned*>(ped + 0x168), *reinterpret_cast<const int32_t*>(ped + 0x238), *reinterpret_cast<const int32_t*>(ped + 0x240),
+                        *reinterpret_cast<const uint8_t*>(player + 0x28));
+                lastPed = ped; lastLink = link;
+            }
+        }
+    }
     static long testMs = -2;
     if (testMs == -2) {
         char v[16] = {};
