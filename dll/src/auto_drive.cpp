@@ -1544,6 +1544,12 @@ void AutoDriveStep(bool worldLoaded) {
             const float al = (no->x - g_d.x) * hx + (no->y - g_d.y) * hy;
             const bool steering = (g_d.keys & (kLeft | kRight)) != 0;
             if (al * g_d.vf < -0.3f && nd < 2.0f && !(steering && nd < 1.2f)) ours = false;   // (a swinging end is his)
+            // the other closing faster than he does (a car driving into his side): theirs
+            if (ours && !no->ped && nd > 0.05f) {
+                const float ux = (no->x - g_d.x) / nd, uy = (no->y - g_d.y) / nd;
+                const float mine = g_d.vf * (hx * ux + hy * uy), theirs = -(no->vx * ux + no->vy * uy);
+                if (theirs > mine + 0.1f) ours = false;
+            }
         }
         if (ours) ++g_d.hitsOurs;
         Log("autodrive: hit #%d (%s) at %.2f,%.2f v %.2f: damage %d -> %d (nearest %s %.2f blocks, hold '%s')", g_state.hits,
