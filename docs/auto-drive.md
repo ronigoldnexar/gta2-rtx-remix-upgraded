@@ -88,9 +88,9 @@ and does nothing.
   quarters (slow or turning hard, a standing car within 1.7 blocks beside or ahead) it moves at a walk (0.6
   blocks/s). Cars ahead in the lane are kept 1.35 blocks centre to centre plus `0.5 + 0.3 v`.
 - **Recovery**: wanting to move (target over 0.3 blocks/s, no BADAS brake) and not 0.4 blocks further in
-  3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there; also when held 6
+  3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there; also when held 12
   s by a car standing across his way (two cars waiting for each other at a corner). Held 25 s by a car in his
-  lane that never moves: that stretch is marked blocked and a new route goes round it at once. **Backing up**
+  lane that never moves: that stretch is marked blocked and a new route goes round it at once, passing that car with the boxes alone. **Backing up**
   (here and in a three-point turn) happens only when the car's box backed `1.4 + 0.6 |v|` blocks on the arc of
   the wheel it holds (the rear swings) touches no car or person (0.3 margin) and its trailing corners stay over
   road or pavement on his level (no wall); it is held to a walk (0.9-1.3 blocks/s). Refused, the car turns
@@ -98,7 +98,7 @@ and does nothing.
   (r131: the old check, 2.2 blocks straight behind and 0.9 across from the centre, missed a car 1.1 blocks
   behind on the side the rear swings to: hit #1 on 6 of 10 legs from 241,211.)
 - **Handing back** (mode `handed-back`, the HUD's TAKE THE WHEEL with the reason, 6 s): three recoveries within
-  4 blocks of each other (`boxed in`), held in front at a standstill 20 s while backing up is refused (`boxed
+  4 blocks of each other (`boxed in`; a recovery whose backing up was refused does not count), held in front at a standstill 20 s while backing up is refused (`boxed
   in`), no 3 blocks of progress in 60 s outside red lights and give-ways, 150 s in a queue or waiting for a gap in the traffic (`no progress`), or hurt while holding
   for a person (`under attack`). The car is left standing, the keys go back to the player. (r131 night leg 4:
   12 recoveries, 3 hits and a burnt van before.)

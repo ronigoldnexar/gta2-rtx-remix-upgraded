@@ -1156,11 +1156,13 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
             d.reverseUntil = now;
             d.forwardTurnUntil = now + 1.5;
             d.reverseRefusedAt = now;
+            if (!d.uturnReverse && d.recoveries > 0) --d.recoveries;   // a recovery that never started is not a failed one
             Log("autodrive: %s behind at %.1f,%.1f: not backing up", wall, d.x, d.y);
         } else if (const Other* o = ArcBlocked(-ext, d.reverseSteer, 0.3f)) {
             d.reverseUntil = now;
             d.forwardTurnUntil = now + 1.5;
             d.reverseRefusedAt = now;
+            if (!d.uturnReverse && d.recoveries > 0) --d.recoveries;   // a recovery that never started is not a failed one
             Log("autodrive: %s behind at %.1f,%.1f (%.2f blocks): not backing up", o->ped ? "a person" : "a car", o->x, o->y,
                 std::hypot(o->x - d.x, o->y - d.y));
         }
@@ -1503,7 +1505,7 @@ void AutoDriveStep(bool worldLoaded) {
     if ((!strcmp(g_d.hold, "car ahead") || !strcmp(g_d.hold, "too close")) && std::fabs(g_d.vf) < 0.2f && g_d.blockerSpeed < 0.2f && !reversing) {
         if (g_d.carHoldSince < 0) g_d.carHoldSince = now;
         const double held = now - g_d.carHoldSince;
-        if ((g_d.blockerCrossing && held > 6.0) || held > 25.0) {
+        if ((g_d.blockerCrossing && held > 12.0) || held > 25.0) {
             deadlock = true;
             g_d.carHoldSince = -1;
             Log("autodrive: held %.0f s by a car that does not move (%s): backing up", held, g_d.blockerCrossing ? "standing across his way" : "in his lane");
