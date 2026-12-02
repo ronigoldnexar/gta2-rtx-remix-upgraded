@@ -805,6 +805,19 @@ bool Overlap(const Box& a, const Box& b) {
     }
     return true;
 }
+// The boxes' separation along the best separating axis (< 0: overlapping by that much).
+float Separation(const Box& a, const Box& b) {
+    const float ax[2][2] = {{a.ux, a.uy}, {-a.uy, a.ux}}, bx[2][2] = {{b.ux, b.uy}, {-b.uy, b.ux}};
+    const float dx = b.cx - a.cx, dy = b.cy - a.cy;
+    float best = -1e9f;
+    for (int k = 0; k < 4; ++k) {
+        const float* n = k < 2 ? ax[k] : bx[k - 2];
+        const float ra = a.hl * std::fabs(ax[0][0] * n[0] + ax[0][1] * n[1]) + a.hw * std::fabs(ax[1][0] * n[0] + ax[1][1] * n[1]);
+        const float rb = b.hl * std::fabs(bx[0][0] * n[0] + bx[0][1] * n[1]) + b.hw * std::fabs(bx[1][0] * n[0] + bx[1][1] * n[1]);
+        best = (std::max)(best, std::fabs(dx * n[0] + dy * n[1]) - (ra + rb));
+    }
+    return best;
+}
 constexpr float kOwnHalfLen = 0.58f, kOwnHalfWid = 0.30f;     // a GTA2 car: about a block long, half a block wide
 constexpr float kCarHalfLen = 0.62f, kCarHalfWid = 0.30f;     // the others' (unknown model)
 constexpr float kPedHalf = 0.22f;
@@ -840,10 +853,10 @@ bool ArcHits(const Other& o, float dist, int steer, float margin, bool centre = 
     Box ob = tight;
     ob.hl += margin; ob.hw += margin;
     const Box here = {d.x, d.y, std::sin(d.heading), -std::cos(d.heading), kOwnHalfLen, kOwnHalfWid};
-    // already inside the margin where he stands (parked tight beside him): only a pose that touches it counts, and
-    // touching already, only one that comes closer
-    if (Overlap(here, ob)) ob = tight;
-    const bool touching = Overlap(here, tight);
+    // already inside the margin where he stands (parked tight beside him): a pose inside it counts only if it comes
+    // closer (the nose swinging into a car parked at his front corner while backing: ad_f_wil_night)
+    const bool touching = Overlap(here, ob);
+    const float sep0 = Separation(here, tight);
     const float d0 = std::hypot(o.x - d.x, o.y - d.y);
     float x = d.x, y = d.y, th = d.heading;
     const int n = (std::max)(1, static_cast<int>(std::ceil(std::fabs(dist) / 0.15f)));
@@ -852,7 +865,7 @@ bool ArcHits(const Other& o, float dist, int steer, float margin, bool centre = 
         x += std::sin(th) * ds; y -= std::cos(th) * ds;
         th += ds / 1.5f * static_cast<float>(steer);
         const Box me = {x, y, std::sin(th), -std::cos(th), kOwnHalfLen, kOwnHalfWid};
-        if (Overlap(me, ob) && (!touching || std::hypot(o.x - x, o.y - y) < d0 - 0.02f)) return true;
+        if (Overlap(me, ob) && (!touching || Separation(me, tight) < sep0 - 0.01f)) return true;   // (closer box to box)
         // manoeuvring (a turn round, backing, a hard lock): centre to centre as well, whatever the boxes say (the
         // others' headings and sizes are guesses: r131 replays still touched with the boxes alone), only coming closer
         if (g_d.manoeuvre && centre) {
@@ -1404,7 +1417,8 @@ void AutoDriveStep(bool worldLoaded) {
         if (ours && no) {   // moving away from the nearest thing (backing while a car hits his nose): not his doing
             const float hx = std::sin(g_d.heading), hy = -std::cos(g_d.heading);
             const float al = (no->x - g_d.x) * hx + (no->y - g_d.y) * hy;
-            if (al * g_d.vf < -0.3f && nd < 2.0f) ours = false;
+            const bool steering = (g_d.keys & (kLeft | kRight)) != 0;
+            if (al * g_d.vf < -0.3f && nd < 2.0f && !(steering && nd < 1.2f)) ours = false;   // (a swinging end is his)
         }
         if (ours) ++g_d.hitsOurs;
         Log("autodrive: hit #%d (%s) at %.2f,%.2f v %.2f: damage %d -> %d (nearest %s %.2f blocks, hold '%s')", g_state.hits,
