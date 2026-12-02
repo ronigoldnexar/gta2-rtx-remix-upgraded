@@ -385,6 +385,25 @@ bool BuildRoute(const Level& L, float px, float py, float pz, float heading, con
                 const float c = r.dist[s2] + std::hypot(n2.x + 0.5f - px, n2.y + 0.5f - py);
                 if (c < bestCost) { bestCost = c; best = s2; }
             }
+            // (QA r131/2 Dec: most hits and hand-backs came from turning round across traffic) the lane he is on, or one
+            // straight ahead, running his way: drive on along it and round, up to 400 blocks more, before any turn round
+            if (best < 0) {
+                static const float kAdx[4] = {-1, 1, 0, 0}, kAdy[4] = {0, 0, -1, 1};   // arrow bits W, E, N, S
+                for (float ahead = 0.0f; ahead <= 6.0f && best < 0; ahead += 1.0f) {
+                    const float qx = px + hx * ahead, qy = py + hy * ahead;
+                    const int n2 = L.Snap(qx, qy, pz, citymap::kCar, 0, true);
+                    if (n2 < 0 || r.dist[n2] > r.dist[start] + 400.0f || r.dist[n2] >= 1e29f) continue;
+                    const Node& nd = L.Nodes()[n2];
+                    if (std::fabs(nd.z + 1 - pz) > 0.9f) continue;
+                    bool along = false;
+                    for (int b2 = 0; b2 < 4; ++b2)
+                        if ((nd.arrows & (1 << b2)) && kAdx[b2] * hx + kAdy[b2] * hy > 0.7f) along = true;
+                    if (!along) continue;
+                    const std::vector<int> p2 = L.Path(n2, r.next);
+                    if (p2.size() >= 2 && firstDot(p2) < -0.1f) continue;
+                    best = n2; bestCost = r.dist[n2];
+                }
+            }
             if (best >= 0) {
                 Log("autodrive: the nearest start runs against him (cost %.0f): round the block instead (cost %.0f)", r.dist[start], bestCost);
                 start = best;

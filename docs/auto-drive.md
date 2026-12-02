@@ -36,6 +36,13 @@ and does nothing.
   (`Polyline(centre=false)`: GTA2 drives on the right, each lane is a cell), corners rounded with a
   0.9-block fillet. Re-planned when the car is more than 2.2 blocks off the line for a second, after a
   back-up, and when a mission target moves more than 3 blocks.
+- **Destination on a lane** (2 Dec): the asked point goes to a road cell with lane arrows on one axis (not a
+  junction, not a yard or car park without arrows) in the main network; of the nearest few, one per direction of
+  travel, the side the route reaches cheapest. The car so always arrives on a lane, never in a bay or a forecourt.
+- **Merging** (2 Dec): waiting 3 s to pull into a lane, only cars within 3 blocks hold it (those further can brake
+  for it, as GTA2's traffic does for an obstacle) and it creeps out at 0.6 blocks/s to show intent. Held 20 s at
+  the same spot (merging, too close, a car beside) that way out is marked blocked and another exit or route is
+  taken, once per spot, before any hand-back.
 - **Steering**: pure pursuit, lookahead `1.1 + 0.32 * speed` blocks (1 to 3.6) along the line; the heading
   error less 0.22 s of the measured yaw rate (damping) becomes a duty cycle on Left / Right (sigma-delta
   over frames: GTA2's wheel is on/off). Facing more than 110 degrees off the route at low speed (a start
@@ -108,7 +115,7 @@ and does nothing.
   running the same way where there is one, else another way round. With no way round, the route goes through
   after all. `[devtools] auto_drive_block_ahead=<blocks>` marks the lane that far ahead, for tests.
 - **U-turns**: a destination behind him is first tried round the block (a start a few blocks ahead that leads
-  there for under 150 blocks more: turning round across traffic is the riskier way); else a three-point turn: back up (with the wheel the other way, else
+  there for under 150 blocks more, else along the lane he is on, running his way, for up to 400 blocks more: turning round across traffic is the riskier way); else a three-point turn: back up (with the wheel the other way, else
   straight, else the other lock: the first that backs clear) until the
   nose is within 65 degrees of the route (0.4-1.8 s, only with the space behind clear, above), then
   forward at full lock.
