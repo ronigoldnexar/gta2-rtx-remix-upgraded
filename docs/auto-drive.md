@@ -76,16 +76,16 @@ and does nothing.
   inside the space the car sweeps (below), stops the car 0.6 blocks short, always: no creeping past. Hurt while
   it holds for a person (a gang shooting at it), it hands the car back (below).
 - **Clearance (QA r131/r132, no contact caused by Auto Drive)**: besides the lane ahead, the car's own box
-  (1.16 x 0.6 blocks), driven over its stopping distance plus 0.6 block on the arc the wheel is about to hold
-  (GTA2's full lock turns about a 1.5-block radius) and straight on, must stay clear of other cars' boxes
-  (1.36 x 0.64 by their heading, 0.15 margin) and people; anything it would touch stops the car (`hold 'too
+  (1.16 x 0.6 blocks), driven over its stopping distance plus `0.3 + 0.3 v` block on the arc the wheel is
+  about to hold (GTA2's full lock turns about a 1.5-block radius) and straight on, must stay clear of other
+  cars' boxes (1.24 x 0.6 by their heading, a margin of `0.05 + 0.1 v` up to 0.15) and people; anything it would touch stops the car (`hold 'too
   close'`). A car already touching him counts only if the move comes closer. Manoeuvring (turning round,
   backing, a hard lock, off the line at a walk) a car or person whose centre an arc pose comes within 1.3 (0.9)
   blocks of, closer than now, counts too, and the leading corners must stay over road or pavement on his level
   (`hold 'wall'`; then another lock or straight if that one is clear). A moving car is also checked where it
   will be in 0.5 and 1 s; merging (off the lane line or manoeuvring), a car coming up from behind on the side
   he moves to is checked where it will be in 0.5-1.5 s (`hold 'giving way to a car'`). Turning round is done at a walk (0.9 blocks/s, `hold 'turning round'`). In close
-  quarters (slow or turning hard, a standing car within 1.7 blocks beside or ahead) it moves at a walk (0.8
+  quarters (slow or turning hard, a standing car within 1.7 blocks beside or ahead) it moves at a walk (0.6
   blocks/s). Cars ahead in the lane are kept 1.35 blocks centre to centre plus `0.5 + 0.3 v`.
 - **Recovery**: wanting to move (target over 0.3 blocks/s, no BADAS brake) and not 0.4 blocks further in
   3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there; also when held 6

@@ -561,7 +561,9 @@ struct Drive {
     bool wallAhead = false;
     int forceSteer = 0;
     double forceSteerUntil = 0;
-    bool manoeuvre = false;          // turning round, backing, a hard lock or off the line at a walk
+    bool manoeuvre = false;
+    float passX = 0, passY = 0;
+    double passUntil = 0;          // turning round, backing, a hard lock or off the line at a walk
     float blockerS = 0;              // where along the route the car that holds him stands
     bool blockAfterReverse = false;  // the lane ahead is to be marked blocked before the next route
     float lastStuckX = -99, lastStuckY = -99;
@@ -804,7 +806,7 @@ bool Overlap(const Box& a, const Box& b) {
     return true;
 }
 constexpr float kOwnHalfLen = 0.58f, kOwnHalfWid = 0.30f;     // a GTA2 car: about a block long, half a block wide
-constexpr float kCarHalfLen = 0.68f, kCarHalfWid = 0.32f;     // the others' (unknown model: a little generous)
+constexpr float kCarHalfLen = 0.62f, kCarHalfWid = 0.30f;     // the others' (unknown model)
 constexpr float kPedHalf = 0.22f;
 Box OtherBox(const Other& o) {
     if (o.ped) return {o.x, o.y, 1.0f, 0.0f, kPedHalf, kPedHalf};
@@ -832,7 +834,7 @@ const Other* InSweep(float ext, float swing, bool pedsOnly = false) {
 // Does the car's box, driven `dist` blocks (< 0: backing) on an arc with the wheel at `steer` (-1 left, 0 straight,
 // 1 right; GTA2's full lock turns about a 1.5-block radius), touch `o` (its box grown by `margin`)? The poses every
 // 0.15 block. (QA r131: a straight sweep missed the nose or the tail swinging into a car beside him.)
-bool ArcHits(const Other& o, float dist, int steer, float margin) {
+bool ArcHits(const Other& o, float dist, int steer, float margin, bool centre = true) {
     const Drive& d = g_d;
     const Box tight = OtherBox(o);
     Box ob = tight;
@@ -853,7 +855,7 @@ bool ArcHits(const Other& o, float dist, int steer, float margin) {
         if (Overlap(me, ob) && (!touching || std::hypot(o.x - x, o.y - y) < d0 - 0.02f)) return true;
         // manoeuvring (a turn round, backing, a hard lock): centre to centre as well, whatever the boxes say (the
         // others' headings and sizes are guesses: r131 replays still touched with the boxes alone), only coming closer
-        if (g_d.manoeuvre) {
+        if (g_d.manoeuvre && centre) {
             const float need = o.ped ? 0.9f : 1.3f, dn = std::hypot(o.x - x, o.y - y);
             if (dn < need && dn < d0 - 0.02f) return true;
         }
@@ -1018,8 +1020,9 @@ float PlanSpeed(double now) {
     // it: anything inside the space he would cover before he can stop (his own frame, the ends swinging out on a turn)
     // stops him. People always; cars unless they are pulling away faster than he comes.
     {
-        const float ext = (std::max)(0.7f, (std::min)(3.0f, v * v / (2.0f * g_cfg.decel) + 0.6f));
-        const float swing = 0.15f;   // the margin round the others' boxes
+        // (at a crawl the space to keep shrinks: a car parked tight in front still lets him creep out of a bay)
+        const float ext = (std::max)(0.3f, (std::min)(3.0f, v * v / (2.0f * g_cfg.decel) + 0.3f + 0.3f * v));
+        const float swing = (std::min)(0.15f, 0.05f + 0.1f * v);   // the margin round the others' boxes
         const Drive& dd = d;
         const float hx2 = std::sin(dd.heading), hy2 = -std::cos(dd.heading);
         for (const Other& o : g_others) {
@@ -1028,7 +1031,7 @@ float PlanSpeed(double now) {
             // close quarters (a car within 1.7 blocks beside or ahead: pulling out, a three-point turn): a walking pace,
             // so the clearance below sees it in time
             if (!o.ped && o.speed < 1.0f && (v < 1.2f || std::fabs(d.lastAlpha) > 0.6f) && along > -0.4f && std::hypot(rx, ry) < 1.7f)
-                limit(0.8f, "close quarters");
+                limit(0.6f, "close quarters");
             // merging (off the lane line or manoeuvring): a car coming up from behind on the side he moves to, where it
             // will be in 0.5-1.5 s (ad_v_wil_day: pulling off the start into the lane, swiped by a car doing 3.4 blocks/s)
             if (!o.ped && o.speed > 0.5f && (r.off > 0.4f || d.manoeuvre) && std::fabs(-rx * hy2 + ry * hx2) > 0.35f &&
@@ -1046,11 +1049,23 @@ float PlanSpeed(double now) {
                 }
             }
             if (along < -kOwnHalfLen - 0.4f) continue;   // well behind (the swinging tail is the arc's business)
-            if (!o.ped && (o.vx * hx2 + o.vy * hy2) > v + 0.5f) continue;   // drawing away
+            const float across = -rx * hy2 + ry * hx2;   // > 0: on his right
+            // a car beside him (moving or not) on the side he is turning to: hold until it is clear (ad_y: two cars
+            // pulling away beside him were turned into at a walk, the "drawing away" rule had dropped them)
+            if (!o.ped && std::fabs(d.lastAlpha) > 0.25f && across * d.lastAlpha > 0.0f && std::fabs(across) < (o.speed > 0.3f ? 1.3f : 0.95f) &&
+                along > -1.3f && along < 1.4f) {
+                limit(0.0f, "car beside");
+                d.obstacle = true; if (!d.obstacleKind[0]) d.obstacleKind = "car";
+                continue;
+            }
+            if (!o.ped && std::fabs(across) < 0.45f && (o.vx * hx2 + o.vy * hy2) > v + 0.5f) continue;   // drawing away, dead ahead
             if (o.ped && std::hypot(rx, ry) < 0.45f) continue;
             // the arc he is about to drive (the wheel as the steering will hold it), and straight on
             const int steer = now < d.forceSteerUntil ? d.forceSteer : std::fabs(d.lastAlpha) > 0.3f ? (d.lastAlpha > 0 ? 1 : -1) : 0;
-            bool hit = ArcHits(o, ext, steer, swing) || (steer != 0 && ArcHits(o, ext, 0, 0.06f));
+            // the car that never moved, the new route going round it: passed with the boxes alone, no margin
+            const bool passing = !o.ped && o.speed < 0.2f && now < d.passUntil && std::hypot(o.x - d.passX, o.y - d.passY) < 0.6f;
+            bool hit = passing ? ArcHits(o, ext, steer, 0.0f, false)
+                               : ArcHits(o, ext, steer, swing) || (steer != 0 && ArcHits(o, ext, 0, 0.06f));
             for (float t = 0.5f; !hit && o.speed > 0.3f && t <= 1.01f; t += 0.5f) {   // a moving one where it will be
                 Other f = o; f.x += o.vx * t; f.y += o.vy * t;
                 hit = ArcHits(f, ext, steer, swing);
@@ -1368,7 +1383,12 @@ void AutoDriveStep(bool worldLoaded) {
         // his own doing when he was moving (QA r131 counts those); struck while standing is someone else's
         const int delta = dmg - g_d.lastDamage;
         const bool gunfire = delta >= 800 && delta % 800 == 0;   // a bullet is 800 on the damage word (police, gangs)
-        const bool ours = !gunfire && std::fabs(g_d.vf) > 0.25f;
+        bool ours = !gunfire && std::fabs(g_d.vf) > 0.25f;
+        if (ours && no) {   // moving away from the nearest thing (backing while a car hits his nose): not his doing
+            const float hx = std::sin(g_d.heading), hy = -std::cos(g_d.heading);
+            const float al = (no->x - g_d.x) * hx + (no->y - g_d.y) * hy;
+            if (al * g_d.vf < -0.3f && nd < 2.0f) ours = false;
+        }
         if (ours) ++g_d.hitsOurs;
         Log("autodrive: hit #%d (%s) at %.2f,%.2f v %.2f: damage %d -> %d (nearest %s %.2f blocks, hold '%s')", g_state.hits,
             gunfire ? "gunfire" : ours ? "moving: ours" : "struck while standing", g_d.x, g_d.y, g_d.vf,
@@ -1475,6 +1495,16 @@ void AutoDriveStep(bool worldLoaded) {
             // the clearance checks keep safe), no backing up
             if (!g_d.blockerCrossing && CityMapLevel()) {
                 BlockRoute(*CityMapLevel(), g_d.blockerS - 0.6f, g_d.blockerS + 0.8f, "a car that never moves");
+                {   // which car: the nearest standing one ahead
+                    const float hx = std::sin(g_d.heading), hy = -std::cos(g_d.heading);
+                    float bd = 9.0f;
+                    for (const Other& o : g_others) {
+                        if (o.ped || o.speed > 0.2f) continue;
+                        const float rx = o.x - g_d.x, ry = o.y - g_d.y, dd = std::hypot(rx, ry);
+                        if (rx * hx + ry * hy > 0.0f && dd < bd) { bd = dd; g_d.passX = o.x; g_d.passY = o.y; }
+                    }
+                    if (bd < 3.0f) g_d.passUntil = now + 30.0;
+                }
                 PlanFromHere("round a car that never moves");
                 deadlock = false;
                 if (std::hypot(g_d.x - g_d.recoverX, g_d.y - g_d.recoverY) < 4.0f) ++g_d.recoveries;
