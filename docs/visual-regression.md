@@ -322,3 +322,37 @@ stage (`out/vreg3_before`), after = `1fea8ce4` (`out/vreg3_after`, side-by-side 
 
 The goldens `849f8a79` still hold the band and the hidden mailbox: reseed `raised_w03_*` and `m37_street`
 (or the whole set) at the next reseed.
+
+## Partial reseed of 1 Dec (`goldens/849f8a79+c135a2f1`), and the cityinfo crowd
+
+The 849f8a79 reseed listed "pavement people missing after the warp" (`cityinfo_chase`, `cityinfo_street`) as a
+likely regression. It is not one: **whether people stand on that pavement at the shot is random per capture, at
+every revision**. From the frames themselves (crops of the two shots, every capture in out/ since 11 Nov):
+
+| captures | with people at cityinfo |
+|---|---|
+| 11-13 Nov, 25 captures of various stages | 3 (pedsvar4, citymap 22:17, seed_2e077285_1) |
+| 4b7bd2ff goldens (5) | 2 (samples 0 and 4) |
+| other 14 Nov captures (10) | 1 (lighting 09:27) |
+| 17 Nov - 1 Dec, before the reseed (8) | 2 (pedpop_off, adviz) |
+| 849f8a79 goldens (5) | 1 (sample 4: three people) |
+| 5376810e, 849f8a79+holds on/off, nokit, kit9 (6) | 0 |
+| c135a2f1 (5) | 1 (capture 2: three people) |
+
+So the 14 Nov goldens had people in 2 of 5 and the 849f8a79 goldens in 1 of 5; the side-by-side review compared
+sample 0 with sample 0. Nothing to bisect. The holds-off A/B (`GTA2DX9_FIRST_USE_HOLD=0`) and 5376810e (before the
+first-use holds) show the same empty pavement. A golden set needs at least one crowd sample for these two shots,
+or a capture with people FAILs: 849f8a79's set and c135a2f1's each have one, and seed_849f8a79_5 (people) PASSes
+against the merged set.
+
+The reseed takes only these shots from 5 captures of camera-modes c135a2f1 (`out/vreg_head_c135a2f1_1..5`,
+leave-one-out 0 of 155), the rest stays 849f8a79's (`tools/vreg/merge_goldens.py`: the pngs, manifest entries and noise of the named shots;
+`manifest.json` "partial" names the shots):
+- `raised_w03_chase`, `raised_w03_street`: the green-yellow horizon band is gone (07be0fa8); the pale haze is back as
+  on 14 Nov. Builds with the band now FAIL `raised_w03_chase` (27 tiles) and WARN `_street`: that is the point.
+- `m37_street`: the blue mailbox is back (07be0fa8).
+- `cityinfo_chase`, `cityinfo_street`: same look, new samples (one with people).
+Not reseeded: `yakuza1_chase` (the tall teal wall is still there at c135a2f1, so it stays a finding; the current
+golden already has it), `cityinfo_high` (the grey roof box, item 5, unchanged), `spawn_third` (WARNs 9 tiles in 2 of
+5 head captures, the chase camera's settle, as before).
+Check of a head capture against the merged set: PASS 30, WARN 1 (`spawn_third`).

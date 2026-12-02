@@ -22,7 +22,7 @@ CXXFLAGS := -std=c++17 -O2 -w -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS -DUNICODE_DIS
 # not beside gta2.exe. --kill-at exports the __stdcall names undecorated, which is
 # what gta2.exe asks GetProcAddress for; the .def files add ordinals.
 LDFLAGS  := -shared -static -static-libgcc -static-libstdc++ -Wl,--kill-at -Wl,--enable-stdcall-fixup
-DLL_LIBS := -luser32 -lpsapi -lgdi32 -ldwmapi -lwinmm -lole32 -lshell32 -ladvapi32 -luuid
+DLL_LIBS := -luser32 -lpsapi -lgdi32 -ldwmapi -lwinmm -lole32 -lshell32 -ladvapi32 -luuid -lws2_32
 VID_LIBS := -luser32
 
 DLL_SRC := $(wildcard dll/src/*.cpp) $(wildcard src/*.cpp) \

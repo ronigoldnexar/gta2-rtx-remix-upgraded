@@ -38,8 +38,10 @@ for i in range(CYCLES):
     if not alive() or count(r"FAULT: unhandled"): say("GAME GONE after", i, "cycles"); break
     retarget(PTS[i % len(PTS)]); time.sleep(0.7)
     tap("F10", 0.3); time.sleep(1.5)
+    if os.environ.get("WF_V"): tap("v", 0.2); time.sleep(0.8)
     if lives() > 1:
         tap("F9", 0.3); time.sleep(1.2)
+        if os.environ.get("WF_V"): tap("v", 0.2); time.sleep(0.5); tap("v", 0.2); time.sleep(0.5)
         if MODE == "board":
             tap("Return", 0.3); time.sleep(2.5)
             hold("Up", HOLD_UP)

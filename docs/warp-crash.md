@@ -66,3 +66,59 @@ null by design while seated); the guard then allocates at 0,0,0 and a later deat
 corpse rules). Not reached without the test knob killing a boarding ped; not fixed here.
 The glass gate (`CarGlassSplitPending`, item 2 of the r80 list) cannot run in the plain renderer: 5090 verification pending
 (look for `cg.splithere` staying flat and no `render thread` split lines over 8 ms).
+
+## Second crash: `gta2.exe+0x3ED37 reading 0x64` (player killed while boarding)
+
+Same root cause, a second way in. `FUN_0043ECC0` stores to `[ped+0x15C]+0x64` (the weapon inventory); the corpse removal
+(`FUN_0043E650`, then `FUN_004354C0`) frees the inventory as well as the physics object, so a player removed during his wasted
+countdown and then respawned has `weapons 00000000` and faults there. It was seen after the respawn guard had allocated
+physics for the removed ped (at 0,0,0: the ped's position fields were already reset), so the guard can only turn the `0x35FDF`
+fault into this one; it cannot restore a removed ped. Not a guard regression (guard off: the `0x35FDF` fault as before).
+
+Why the first clamp missed it: the clamp ran once per frame, after the death. A boarding player has a state timer that keeps
+counting while he is stuck at the door (398 at death in wf_j), so the very next ped update (`+0x20E > 200`) removed him before
+the per-frame hold ran. Now the player's ped is brought down to 120 at the death handler's entry
+(`ExeGuardsOnPedDeath`, called from the gibs.cpp hook that every death passes through), before the next tick.
+A narrow guard at `0x43ED37` skips the store when the inventory is null (defence in depth).
+
+Reachability without the knob: the knob calls the game's own death handler `FUN_004411B0` with cause 1 (car hit), the function
+gunfire, car hits and explosions all end in, so any death of a boarding player with a long state timer follows this path. I did
+NOT test a real gunfire or vehicle hit (no scripted way to place one during the entry animation here); a long timer needs a
+stuck or slow boarding, or idling at the door, so it is rarer than the warp case.
+
+`GTA2DX9_TEST_DEATH_ON_BOARDING=1` kills the player whenever his ped is in state 3.
+
+| run | clamp | guards | deaths | result |
+|---|---|---|---|---|
+| wf_j | per frame, +0x28 gated | respawn guard off/on | 4 each | `0x35FDF` (off) / removal and `0x3ED37` (on) at the 4th death, timer 398 |
+| wf_n | off | off | 4 | `0x35FDF reading 0x80` |
+| wf_m | off | on | 5 | `0x348F4 reading 0xC` (removed ped, weapons freed) |
+| wf_l | per frame | on | 4 | `0x34900 reading 0x68`: removal at timer 399 before the hold ran |
+| wf_o | at the death handler | on | 60 boarding deaths | 0 removals, 0 faults |
+| wf_p | at the death handler | on | 60 warp deaths | 0 removals, 0 faults |
+
+## Third crash: `gta2.exe+0xA52B8 reading 0x788` (5090 r110, build 5376810e)
+
+`FUN_004A52B0` / `FUN_004A5220` (weapon select, `__thiscall`, ecx = `[ped+0x15C]`, the player object that owns the weapons)
+read `[ecx+0x788]` first. The mission script's weapon opcode (`FUN_004805B0`, `0x480553` / `0x480537`, callers
+`0x4811B1 < 0x4813A6`) passes the ped's `[+0x15C]` without a test. It is 0 on every ordinary ped.
+
+What the r110 log shows: after a scene warp (`20:12:31`, state 2 for 3 s, the same signature as the first crash) the game's
+player ped became "00000000" (`PedStillLinked` false: the struct was back in the ped pool) for 37 s while the camera's ped
+was followed; at `20:13:11` the pool handed the same struct (0FDA06A0) to an NPC (ped id 1716 -> 1782, a new physics
+object, position 55 blocks away) while `[player+0x2C4]` still pointed at it; the next script weapon opcode selected a weapon
+in an NPC (`edx=0FDA06A0`, `ecx=0`). So: the player's ped was removed by the corpse timeout (the same cause as the
+first two crashes), the player object kept a dangling pointer, and the pool recycled the struct.
+
+Build 5376810e has d50bee79 (per-frame clamp, gated on the wasted countdown) but NOT f6cfcfd9 (the clamp at the death handler)
+- the per-frame clamp is the one that missed (wf_l/wf_j). 5e41b113 has f6cfcfd9, and the 8.4 h soak on it did not recur.
+Natural loops on this build (warp + V presses + boarding, 3 x 120 cycles, `WF_V=1`): 0 faults, 0 watcher hits.
+
+Reachable in normal play: only through the same removal (a player who dies with `[ped+0x20E] > 200`, and then a script
+weapon opcode: a mission that gives or selects a weapon). Not reproduced end to end on Tokyo; the script opcode cannot be
+driven from here.
+
+Guard (`GTA2DX9_WEAPON_GUARD=0` disables): both weapon selects return at once when ecx is null (`0x4A52B0`, 8 bytes;
+`0x4A5220`, 6 bytes; `ret 4` / `ret 8` keep the stack right). Test `GTA2DX9_TEST_WEAPON_NULL=1` calls the select with a null
+owner 20 s after start: guard off (wf_r1) `FAULT 0x4A52B8 reading 0x788`, the same fault as r110; guard on (wf_r2) returns, 1 skipped.
+A watcher logs `watch: the player's ped ... has +0x15C ...` when the player's ped stops naming the player object.

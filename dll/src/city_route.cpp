@@ -293,7 +293,7 @@ int Level::Snap(float fx, float fy, float zHint, Mode m, int radius, bool mainOn
     return best;
 }
 
-void Level::CostTo(int goal, Mode m, std::vector<float>* dist, std::vector<int>* next) const {
+void Level::CostTo(int goal, Mode m, std::vector<float>* dist, std::vector<int>* next, const std::vector<uint8_t>* avoid) const {
     const int N = static_cast<int>(nodes_.size());
     dist->assign(static_cast<size_t>(N), kInf);
     next->assign(static_cast<size_t>(N), -1);
@@ -309,6 +309,7 @@ void Level::CostTo(int goal, Mode m, std::vector<float>* dist, std::vector<int>*
         if (it.first > (*dist)[u]) continue;
         for (int k = r.off[u]; k < r.off[u + 1]; ++k) {
             const int v = r.to[k];
+            if (avoid && static_cast<size_t>(v) < avoid->size() && (*avoid)[v]) continue;
             const float nd = it.first + r.cost[k];
             if (nd < (*dist)[v]) { (*dist)[v] = nd; (*next)[v] = u; pq.push({nd, v}); }
         }

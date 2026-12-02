@@ -567,6 +567,28 @@ void NoteFpPunchVictim(uintptr_t object, uint32_t frame, float x, float z) {
 bool g_uprightPeds = false;
 bool g_ghostSpritesWanted = false;   // FIX-PERF-VSWITCH: see the second issue(plain) in Draw
 }
+// AUTO-DRIVE / BADAS: a secondary pass of the sprite pass (the safety model's dashcam, badas_link.h). While it is on,
+// Draw leaves every piece of per-frame state the rest of the renderer reads as the main pass left it (the frame counter,
+// the figures, props and effect spots, the eye), draws only what is near and ahead of its camera (cars and the game's
+// quads within `farBlocks`, figures and props within `nearBlocks`), skips the view model, the skid/lamp/warm-up tail
+// and, with `hideObject`, the player's own car (its body, model, cab and glass).
+struct SecondaryPass { bool on = false; const void* hide = nullptr; float far2 = 0.0f, near2 = 0.0f; gta2::Vec3 eye = {}; float fx = 0.0f, fz = 1.0f; };
+SecondaryPass g_pass;
+void LiveSetSecondaryPass(bool on, const void* hideObject, float farBlocks, float nearBlocks) {
+    g_pass.on = on;
+    g_pass.hide = hideObject;
+    g_pass.far2 = farBlocks * farBlocks;
+    g_pass.near2 = nearBlocks * nearBlocks;
+}
+bool LiveSecondaryPass() { return g_pass.on; }
+// Outside the secondary pass's reach: too far (near: the detail radius) or more than a block behind its eye.
+static bool PassSkip(float x, float z, bool detail) {
+    if (!g_pass.on) return false;
+    const float dx = x - g_pass.eye.x, dz = z - g_pass.eye.z;
+    if (dx * dx + dz * dz > (detail ? g_pass.near2 : g_pass.far2)) return true;
+    return dx * g_pass.fx + dz * g_pass.fz < -1.0f;
+}
+
 void SetHiddenObjects(const void* first, const void* second) {
     g_hiddenObjects[0] = first;
     g_hiddenObjects[1] = second;
@@ -5249,7 +5271,11 @@ void LiveGeometry::DrawCarModels(IDirect3DDevice9* device) {
     device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
     device->SetFVF(kWorldFvf);
-    for (const CarModelUse& use : carModels_) ModelDraw(device, *use.model, use.placement, nullptr, 0.0f);
+    for (const CarModelUse& use : carModels_) {
+        if (g_pass.on && ((g_pass.hide && reinterpret_cast<const void*>(use.object) == g_pass.hide) ||
+                          PassSkip(use.placement.m[3][0], use.placement.m[3][2], false))) continue;   // AUTO-DRIVE / BADAS
+        ModelDraw(device, *use.model, use.placement, nullptr, 0.0f);
+    }
     device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
 }
 
@@ -5450,7 +5476,15 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
     const int placedKey[3] = {static_cast<int>(std::floor(eye.x)), static_cast<int>(std::floor(eye.z)),
                               static_cast<int>(std::floor(eye.y))};
     static float s_placedClear = -1.0f;   // the wall clearance the cache was placed with (a level load may change it)
-    if (s_placedMap == map && placedKey[0] == s_placedKey[0] && placedKey[1] == s_placedKey[1] &&
+    if (g_pass.on) {   // AUTO-DRIVE / BADAS: the main pass's placements, the near ones only
+        if (s_placedMap != map) return;
+        for (const Placed& c : s_placedCache) {
+            const float dx = c.x - eye.x, dz = c.z - eye.z;
+            if (dx * dx + dz * dz > g_pass.near2) continue;
+            placed.push_back(c);
+            placed.back().d2 = dx * dx + dz * dz;
+        }
+    } else if (s_placedMap == map && placedKey[0] == s_placedKey[0] && placedKey[1] == s_placedKey[1] &&
         placedKey[2] == s_placedKey[2] && s_placedClear == g_wallPropClear) {
         placed = s_placedCache;
         for (Placed& p : placed) {
@@ -11559,6 +11593,7 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
             continue;
         }
         const gta2::Mat4& m = sprite.objectToWorld;
+        if (g_pass.on && PassSkip(m.m[3][0], m.m[3][2], true)) continue;   // AUTO-DRIVE / BADAS: the dashcam's near figures
         float cx = m.m[3][0], cz = m.m[3][2];
         const float cy = m.m[3][1];
         if (sprite.object && reinterpret_cast<const void*>(sprite.object) == g_playerObject) {
@@ -13494,7 +13529,7 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
             const bool figInPicture = !BehindView(gx, cy, gz, 0.6f) && !OutsideViewFrustum(gx, cy, gz, 0.75f);
             // (outside the picture only within 12 blocks: the bakes' cache keeps 256 and lets go of what has not been
             // drawn for 3 s, so bakes made for the far crowd would only push out the near crowd's)
-            if (model && !heroFigure && streetFigures && !sprite.shadowOnly && (figInPicture || figDx * figDx + figDz * figDz < 144.0f)) {
+            if (model && !heroFigure && streetFigures && !sprite.shadowOnly && ModelFirstUseHoldOn() && (figInPicture || figDx * figDx + figDz * figDz < 144.0f)) {
                 // keyed by what his draw makes (avatar, head, accessories, tints, swaps), not by his record's address
                 // (a record changes in place when the game reuses a ped's slot)
                 std::string figKey;
@@ -13511,23 +13546,32 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                 }
                 static std::set<std::string> s_figReady;
                 static std::map<std::string, int> s_figWait;
+                static std::map<std::string, ULONGLONG> s_figFirstHeld;   // QA5090-HITCH5: first frame held in the picture
                 if (s_figReady.size() > 4096) s_figReady.clear();   // (only bounds the set: a cleared entry is checked again)
                 if (!s_figReady.count(figKey)) {
-                    const double budget = ModelFirstUseLeft(g_carFrame);
+                    double budget = ModelFirstUseLeft(g_carFrame);
                     int& waited = s_figWait[figKey];
+                    // QA5090-HITCH5 (vreg re-seed of 849f8a79: the pavement crowd of cityinfo_chase/_street missing in every
+                    // capture 3 s after the warp, a whole new crowd queued behind 6 ms a frame): held in the picture at most
+                    // kModelHoldMaxMs, then the rest is made at once (budget ignored, files read here).
+                    const ULONGLONG nowTick = GetTickCount64();
+                    ULONGLONG firstHeld = 0;
+                    if (figInPicture) { ULONGLONG& fh = s_figFirstHeld[figKey]; if (!fh) fh = nowTick; firstHeld = fh; }
+                    const bool overdue = firstHeld && nowTick - firstHeld > kModelHoldMaxMs;
+                    if (overdue) budget = 1e9;
                     bool ready = false;
                     if (budget > 0.0) {
                         ModelSetBakeTints(IdentityBakeTints());
                         if (ident.zoned) ModelSetZoneTints(ident.zone[0], ident.zone[1], ident.zoneHair ? ident.zone[2] : nullptr);
                         if (ident.tinted) ModelSetPaintTint(ident.tint);
                         ModelSetTextureSwaps(ident.texFrom, ident.texTo, ident.texSwaps);
-                        const bool force = waited >= 20;   // the reader had 20 frames: read here
+                        const bool force = waited >= 20 || overdue;   // the reader had 20 frames (or he is overdue): read here
                         const Model* parts[4] = {model, ident.headSwap, ident.acc[0], ident.acc[1]};
                         LARGE_INTEGER f, t0, t1;
                         QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
                         double ms = 0.0;
                         int pending = 0;
-                        for (int guard = 0; guard < 64; ++guard) {
+                        for (int guard = 0; guard < (overdue ? 512 : 64); ++guard) {
                             pending = 0;
                             bool madeOne = false;
                             for (const Model* m : parts) {
@@ -13554,13 +13598,15 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                         s_figReady.insert(figKey);
                         if (waited) {
                             static int heldLogs = 0;
-                            if (heldLogs++ < 40) Log("figures: %s held %d frame(s) before its first draw", model->name.c_str(), waited);
+                            if (heldLogs++ < 60) Log("figures: %s held %d frame(s), %llu ms in the picture, before its first draw%s", model->name.c_str(), waited,
+                                                     static_cast<unsigned long long>(firstHeld ? nowTick - firstHeld : 0), overdue ? " (held to the cap: the rest made at once)" : "");
                         }
                         s_figWait.erase(figKey);
+                        s_figFirstHeld.erase(figKey);
                     } else {
                         ++waited;
                         figureHeld = figInPicture;
-                        if (s_figWait.size() > 1024) s_figWait.clear();
+                        if (s_figWait.size() > 1024) { s_figWait.clear(); s_figFirstHeld.clear(); }
                     }
                 }
             }
@@ -15777,6 +15823,45 @@ void ActionProbes() {
 void LiveGeometry::Draw(IDirect3DDevice9* device, const gta2::Camera& camera, int width,
                         int height) {
     if (!device) return;
+    // AUTO-DRIVE / BADAS: the secondary pass puts back every piece of per-frame state it touches (see g_pass)
+    struct SecondaryGuard {
+        LiveGeometry* self;
+        bool on;
+        std::vector<FigureSpot> figuresNow, figuresLast;
+        std::vector<AimPed> aimPeds;
+        uint32_t aimPedsFrame = 0, carFrame = 0;
+        std::vector<FxSpot> fxSpotsLast, fxSpotsNow;
+        std::vector<FxFresh> fxFreshLast, fxFreshNow;
+        std::vector<PedSpot> pedSpots;
+        std::vector<FireSpotPublic> fireSpotsLast;
+        std::vector<BrushCar> brushCars;
+        gta2::Vec3 viewEye = {}, viewForward = {}, lastEye = {};
+        bool viewActiveForPops = false;
+        std::vector<PropFootprint> propFootprints, contactProps;
+        std::vector<std::pair<uintptr_t, float>> carSeenPrev, carSeenNow;
+        explicit SecondaryGuard(LiveGeometry* s) : self(s), on(g_pass.on) {
+            if (!on) return;
+            figuresNow = g_figuresNow; figuresLast = g_figuresLast; aimPeds = g_aimPeds; aimPedsFrame = g_aimPedsFrame;
+            carFrame = g_carFrame; fxSpotsLast = g_fxSpotsLast; fxSpotsNow = g_fxSpotsNow; fxFreshLast = g_fxFreshLast;
+            fxFreshNow = g_fxFreshNow; pedSpots = g_pedSpots; fireSpotsLast = g_fireSpotsLast; brushCars = g_brushCars;
+            viewEye = g_viewEye; viewForward = g_viewForward; lastEye = s->lastEye_; viewActiveForPops = g_viewActiveForPops;
+            propFootprints = s->propFootprints_; contactProps = s->contactProps_; carSeenPrev = s->carSeenPrev_; carSeenNow = s->carSeenNow_;
+        }
+        ~SecondaryGuard() {
+            if (!on) return;
+            g_figuresNow.swap(figuresNow); g_figuresLast.swap(figuresLast); g_aimPeds.swap(aimPeds); g_aimPedsFrame = aimPedsFrame;
+            g_carFrame = carFrame; g_fxSpotsLast.swap(fxSpotsLast); g_fxSpotsNow.swap(fxSpotsNow); g_fxFreshLast.swap(fxFreshLast);
+            g_fxFreshNow.swap(fxFreshNow); g_pedSpots.swap(pedSpots); g_fireSpotsLast.swap(fireSpotsLast); g_brushCars.swap(brushCars);
+            g_viewEye = viewEye; g_viewForward = viewForward; self->lastEye_ = lastEye; g_viewActiveForPops = viewActiveForPops;
+            self->propFootprints_.swap(propFootprints); self->contactProps_.swap(contactProps);
+            self->carSeenPrev_.swap(carSeenPrev); self->carSeenNow_.swap(carSeenNow);
+        }
+    } secondaryGuard(this);
+    if (g_pass.on) {
+        g_pass.eye = camera.Position();
+        g_pass.fx = std::sin(camera.Yaw());
+        g_pass.fz = std::cos(camera.Yaw());
+    }
     DrawStageTimer stageTimer;
     ModelsBeginFrame();
     g_viewEye = camera.Position();
@@ -17181,6 +17266,7 @@ void LiveGeometry::Draw(IDirect3DDevice9* device, const gta2::Camera& camera, in
     auto issue = [&](const std::vector<Drawable>& list, bool fx = false) {
         bool tinted = false;
         for (const Drawable& d : list) {
+            if (g_pass.on && d.sprite && PassSkip(d.sprite->objectToWorld.m[3][0], d.sprite->objectToWorld.m[3][2], false)) continue;
             // FIX-FIGURE-15 (pfl78): the burning rag of his own bottle (8/400-410, an effect) with the bottle: left out
             // before the release, carried from the hand after it (OwnThrowSprite).
             if (fx && g_ownThrowFrame && g_carFrame - g_ownThrowFrame <= 40u && d.sprite && d.sprite->object && g_uprightPeds) {
@@ -17645,8 +17731,23 @@ void LiveGeometry::Draw(IDirect3DDevice9* device, const gta2::Camera& camera, in
         // into the driver's seat arrived drew the player's van whole round an eye already in the seat
         // (the headliner over a black hull, held while the cab was built: 0.3 s in run seat2_van2).
         for (CarBodyUse& u : carBodies_) u.own = reinterpret_cast<const void*>(u.object) == g_hiddenObjects[1];
+        if (g_pass.on) {   // AUTO-DRIVE / BADAS: the dashcam's cars: near and ahead, never the player's own
+            std::vector<CarBodyUse> ahead;
+            ahead.reserve(carBodies_.size());
+            for (const CarBodyUse& u : carBodies_) {
+                if (g_pass.hide && (u.driven || reinterpret_cast<const void*>(u.object) == g_pass.hide)) continue;
+                if (PassSkip(u.objectToWorld.m[3][0], u.objectToWorld.m[3][2], false)) continue;
+                ahead.push_back(u);
+                ahead.back().own = false;
+                ahead.back().fade = 1.0f;
+            }
+            CarBodiesSecondaryPass(true);
+            CarBodiesDraw(device, ahead, g_carFrame - 1, camera.Position());   // the main pass's frame (caches hit)
+            CarBodiesSecondaryPass(false);
+        } else {
         ChaseCarFades(carBodies_);   // FIX-CAMERA-18
         CarBodiesDraw(device, carBodies_, g_carFrame, camera.Position());
+        }
     }
     stageTimer.Mark();   // 4: cars
     if (g_groundModels) DrawProps(device, camera.Position());
@@ -17654,9 +17755,10 @@ void LiveGeometry::Draw(IDirect3DDevice9* device, const gta2::Camera& camera, in
     if (g_groundModels) MapObjectsDraw(device, sprites_);
     stageTimer.Mark();   // 6: map objects
     if (g_pedFigures) DrawPedFigures(device);
-    if (g_pedFigures && g_groundModels && ModelsAvailable()) DrawViewModel(device, camera);
+    if (g_pedFigures && g_groundModels && ModelsAvailable() && !g_pass.on) DrawViewModel(device, camera);
     if (g_groundModels) CarGlassFlush(device);   // VEHICLE-GLASS: the cars' glass over the seated figures
     stageTimer.Mark();   // 7: pedestrians
+    if (g_pass.on) return;   // AUTO-DRIVE / BADAS: no skids, lamps or texture warm-up in the dashcam pass
     // Textures the models will need, created and uploaded a few per frame
     // ahead of their first appearance (see ModelsWarmTextures).
     if (ModelsAvailable()) {
@@ -17682,6 +17784,7 @@ void LiveGeometry::Draw(IDirect3DDevice9* device, const gta2::Camera& camera, in
             if (left == 0) Log("models: every texture created and uploaded ahead of use");
         }
         if (CurrentViewMode() == ViewMode::Classic) CarGlassWarmAhead(device, 6.0);   // QA5090-HITCH
+        ExplosionFxWarm(device);   // QA5090-HITCH6: once per device (returns at once after)
     }
 
     // Soft skid marks, translucent, over the road and under everything standing on it.

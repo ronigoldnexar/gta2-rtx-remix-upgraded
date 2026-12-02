@@ -54,6 +54,7 @@
 #include "../../src/sky.h"
 #include "../../src/district_kit.h"
 #include "view_modes.h"
+#include "badas_link.h"
 #include "cockpit_mode.h"
 #include "car_bodies.h"
 #include "model_store.h"
@@ -252,6 +253,7 @@ void LoadConfig() {
         vm.chasePedFade = GetPrivateProfileIntA("camera", "chase_ped_fade", 1, ini) != 0;   // FIX-CAMERA-18
         vm.pedPresenceFade = GetPrivateProfileIntA("camera", "ped_presence_fade", 1, ini) != 0;   // FIX-PED-POP
         vm.levelStartCut = GetPrivateProfileIntA("camera", "level_start_cut", 1, ini) != 0;   // FIX-CAMERA-18
+        vm.classicStaleSnap = static_cast<float>(IniIntRange("camera", "classic_stale_snap", 10, 0, 1000, ini));   // QA5090-TDR-3
         {   // QA5090-TDR-2: [camera] remix_cut_guard (tiles a frame; 0 = off)
             char b[32] = {};
             GetPrivateProfileStringA("camera", "remix_cut_guard", "0.9", b, sizeof b, ini);
@@ -268,7 +270,8 @@ void LoadConfig() {
         vm.navMap = GetPrivateProfileIntA("camera", "nav_map", 1, ini) != 0;
         vm.aimAssist = GetPrivateProfileIntA("camera", "aim_assist", 1, ini) != 0;   // FIX-AIM-1
         vm.aimCoverWalls = GetPrivateProfileIntA("camera", "aim_cover_walls", 1, ini) != 0;   // FIX-AIM-2
-        gta2dx9::CockpitModeLoad(ini);   // FIX-COCKPIT-BODY: [camera] dashcam*, fp_driver_body
+        gta2dx9::CockpitModeLoad(ini);
+        gta2dx9::BadasLoad(ini);   // AUTO-DRIVE / BADAS: [auto_drive] badas*, metres_per_block   // FIX-COCKPIT-BODY: [camera] dashcam*, fp_driver_body
         {
             const int d = GetPrivateProfileIntA("camera", "switch_dissolve_percent", 0, ini);
             vm.switchDissolve = static_cast<float>(d < 0 ? 0 : (d > 100 ? 100 : d)) / 100.0f;

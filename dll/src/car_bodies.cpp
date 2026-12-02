@@ -2831,10 +2831,19 @@ constexpr int kHullReadWait = 20;   // frames a held car waits for the texture r
 std::unordered_set<const Model*> g_hullShown;
 int g_hullHeld = 0;
 std::unordered_map<const Model*, int> g_hullWait;   // models held, frames so far
-void HullReleaseDevice() { g_hullShown.clear(); g_hullWait.clear(); }
-bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, bool own) {
+// QA5090-HITCH5 (vreg re-seed of 849f8a79: the taxi of restart1_high missing 3.5 s after the warp): a car is held at
+// most kModelHoldMaxMs; past that whatever it still needs is made at once in that frame (a hitch for the last few
+// after a warp into a new crowd, never a car missing on screen).
+std::unordered_map<const Model*, ULONGLONG> g_hullFirstHeld;
+void HullReleaseDevice() { g_hullShown.clear(); g_hullWait.clear(); g_hullFirstHeld.clear(); }
+bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, bool ownCar) {
     if (g_hullShown.count(&model)) return true;
-    if (!device) return true;
+    if (!device || !ModelFirstUseHoldOn()) return true;
+    ULONGLONG& firstHeld = g_hullFirstHeld[&model];
+    const ULONGLONG nowTick = GetTickCount64();
+    if (!firstHeld) firstHeld = nowTick;
+    const bool overdue = nowTick - firstHeld > kModelHoldMaxMs;
+    const bool own = ownCar || overdue;
     const double budget = ModelFirstUseLeft(frame);   // QA5090-HITCH4: shared with the pedestrian figures
     int& waited = g_hullWait[&model];
     if (!own && budget <= 0.0) {   // the frame's budget spent by the cars before it: next frame
@@ -2864,7 +2873,7 @@ bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, b
     if (spent > 12.0) {
         static int slow = 0;
         if (slow++ < 40) Log("car bodies: %s%s: %d textures and %d mesh buffers made in %.1f ms in one frame%s", model.name.c_str(),
-                             own ? " (the player's car, made at once)" : "", texMade, bufMade, spent, ready ? "" : ", not ready yet");
+                             ownCar ? " (the player's car, made at once)" : own ? " (held to the cap, made at once)" : "", texMade, bufMade, spent, ready ? "" : ", not ready yet");
     }
     if (!ready) {
         if (waited++ == 0) ModelsWarmFirst(&model);
@@ -2872,10 +2881,12 @@ bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, b
     }
     if (waited) {
         static int logged = 0;
-        if (logged++ < 40) Log("car bodies: %s made ready over %d frame(s) before its first draw (drawn from its sprite meanwhile)", model.name.c_str(), waited);
+        if (logged++ < 60) Log("car bodies: %s made ready over %d frame(s), %llu ms, before its first draw%s", model.name.c_str(), waited,
+                               static_cast<unsigned long long>(nowTick - firstHeld), overdue && !ownCar ? " (held to the cap: the rest made at once)" : "");
         ++g_hullHeld;
     }
     g_hullWait.erase(&model);
+    g_hullFirstHeld.erase(&model);
     g_hullShown.insert(&model);
     return true;
 }
@@ -3846,6 +3857,20 @@ bool CarBodiesGround(const void* object, float* y) {
     for (const CarFoot& f : g_feetCur)
         if (f.object == reinterpret_cast<uintptr_t>(object)) { *y = f.ground; return true; }
     return false;
+}
+
+// AUTO-DRIVE / BADAS: the dashcam's secondary pass draws with the main pass's frame number (the caches are hit, nothing
+// ages twice) and leaves this frame's footprints as the main pass made them.
+namespace { size_t g_passFeetN = 0; uint32_t g_passFeetFrame = 0; bool g_passFeet = false; }
+void CarBodiesSecondaryPass(bool begin) {
+    if (begin) {
+        g_passFeetN = g_feetCur.size();
+        g_passFeetFrame = g_feetFrame;
+        g_passFeet = true;
+    } else if (g_passFeet) {
+        if (g_feetFrame == g_passFeetFrame && g_feetCur.size() > g_passFeetN) g_feetCur.resize(g_passFeetN);
+        g_passFeet = false;
+    }
 }
 
 int CarBodiesFootprints(CarFootprint* out, int max) {
@@ -6664,7 +6689,7 @@ void CarBodiesDraw(IDirect3DDevice9* device, const std::vector<CarBodyUse>& cars
                 }
             }
             CarCoatSetWeight(0.0f);
-            if (glassCut) { CarPartTimer partTimer(kPartGlassInside); CarGlassDrawInterior(device, *model, Mul(fit, posed), g_lampDark); }
+            if (glassCut && !g_passFeet) { CarPartTimer partTimer(kPartGlassInside); CarGlassDrawInterior(device, *model, Mul(fit, posed), g_lampDark); }   // (not in the BADAS dashcam pass: 128 px)
             CarGlassEndCut();
             g_carStats[2] += CarNowMs() - tm;
             g_carStats[6] += 1;
@@ -6674,6 +6699,7 @@ void CarBodiesDraw(IDirect3DDevice9* device, const std::vector<CarBodyUse>& cars
             if (carMaterialSet) device->SetMaterial(&material);
             device->SetFVF(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1);
             const double tLamps = CarNowMs();
+            if (!g_passFeet || g_lampDark)   // the BADAS dashcam pass: lamps only when they are lit
             DrawLamps(device, use, posed, b->bodyLength, b->bodyWidth, model->Height() * sy, frame, WreckModelNumber(modelNumber), feel.on ? &feel : nullptr,
                       model, &fit);
             g_carParts[kPartLamps] += CarNowMs() - tLamps;

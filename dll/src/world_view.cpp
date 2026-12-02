@@ -1,6 +1,8 @@
 #include <chrono>
 #include "mem_stats.h"
 #include "world_view.h"
+#include "ad_viz.h"
+#include "auto_drive.h"
 #include "city_map.h"
 #include "hud_gamefont.h"
 #include "prop_collision.h"
@@ -49,6 +51,7 @@
 #include "synthetic_lights.h"
 #include "texture_store.h"
 #include "time_of_day.h"
+#include "badas_link.h"   // AUTO-DRIVE / BADAS: the dashcam for the safety model
 #include "district_style.h"   // DISTRICTS: per-district grade, props, Remix options
 
 namespace gta2dx9 {
@@ -1221,6 +1224,7 @@ bool WorldView::EnsureDevice() {
 
 void WorldView::Shutdown() {
     if (!ready_ && !loadedMapObject_) return;
+    gta2dx9::BadasReleaseDevice();   // AUTO-DRIVE / BADAS
     ready_ = false;
     loadedMapObject_ = nullptr;
     const HWND ours = window_ != gameWindow_ ? window_ : nullptr;
@@ -2644,6 +2648,9 @@ void WorldView::UpdateCamera() {
             // What the picture shows (figures, models, the player's own body hidden from
             // his eyes, car bodies with height) follows the camera's move, not the key:
             // ApplyTransition -> ApplyPresentation (FIX-SMOOTH-SWITCH).
+            // AD-VIZ: the Auto Drive cinematic camera (key-cycled shots), eased over the chase pose; the Remix cut
+            // guard and the move logic below still apply to what it leaves.
+            AdVizCamera(player, &camera_, viewDt);
             ApplyTransition(viewDt, mode);
             return;
         }
@@ -3032,6 +3039,43 @@ static bool LevelStartCutOn() {
 
 void WorldView::ApplyTransition(float dt, ViewMode mode) {
     const ViewModeSettings& vm = ViewModes();
+    // QA5090-TDR-3: the classic camera is the game's, and after a jump of the player the game left it over the old spot
+    // for seconds (a devtools warp: cam bounds 161..172,179..188 with him at 83,132 in r110 br8h_06), so the next V moved
+    // from there and Remix cut on that move instead of on the jump. After a jump of his, in the classic view (and a move into it), a camera more than
+    // [camera] classic_stale_snap tiles (10) across from him is put over him (height and look kept): the one cut is the
+    // jump's own frame (a meant cut, QA5090-TDR-2/3), and the classic camera and a later V start where he is. The game's
+    // own camera catches up by itself. classic_stale_snap=0 / GTA2DX9_CLASSIC_STALE_SNAP=0: as before.
+    if (locatedValid_) {
+        static float snapTiles = -1.0f;
+        if (snapTiles < 0.0f) {
+            char b[16] = {};
+            snapTiles = GetEnvironmentVariableA("GTA2DX9_CLASSIC_STALE_SNAP", b, sizeof b) ? static_cast<float>(atof(b)) : ViewModes().classicStaleSnap;
+            if (snapTiles < 0.0f) snapTiles = 0.0f;
+        }
+        static bool stale = false, haveP = false;
+        static float px = 0.0f, pz = 0.0f;
+        static long snaps = 0;
+        // a jump of his (> 3 tiles in a frame), in any view: the classic camera leading a fast car is the game's own
+        const bool jumped = haveP && std::hypot(locatedX_ - px, locatedZ_ - pz) > 3.0f;
+        haveP = true; px = locatedX_; pz = locatedZ_;
+        if (snapTiles > 0.0f && jumped) stale = true;
+        if (mode == ViewMode::Classic && stale) {   // camera_ is the game's classic camera here (also the target of a move into it)
+            gta2::Vec3 c = camera_.Position();
+            const float ox = locatedX_ - c.x, oz = locatedZ_ - c.z;
+            if (ox * ox + oz * oz > snapTiles * snapTiles) {
+                if (++snaps <= 300 || (snaps % 1000) == 0)
+                    if (jumped || snaps == 1 || (snaps % 30) == 1)
+                        Log("view: the game's classic camera is %.1f tiles from him (left behind by a jump): shown over him until it follows",
+                            std::sqrt(ox * ox + oz * oz));
+                c.x += ox;
+                c.z += oz;
+                camera_.SetPosition(c);
+            } else {
+                stale = false;
+                Log("view: the game's classic camera has caught him up");
+            }
+        }
+    }
     CameraPose target;
     target.position = camera_.Position();
     target.yaw = camera_.Yaw();
@@ -3087,6 +3131,27 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
             transitionPlayerX0_ = locatedX_; transitionPlayerZ0_ = locatedZ_;
             transitionTarget0_ = target.position;
             transitionTargetYaw0_ = target.yaw;
+            // QA5090-TDR-3 (r110 br8h_06): after a warp seen in the classic view the game's camera stayed over the old
+            // spot (~90 tiles away) for seconds, so the next V moved from there, faster than the Remix cut guard allows,
+            // and the guard let one camera cut through (the cut that lost the GPU). A classic start pose more than
+            // [camera] classic_stale_snap tiles (10) across from him is taken as stale and moved over him (its height
+            // and look kept): the move starts above him. GTA2DX9_CLASSIC_STALE_SNAP=0 or classic_stale_snap=0: as before.
+            if (transitionFromClassic_ && locatedValid_) {
+                static float snapTiles = -1.0f;
+                if (snapTiles < 0.0f) {
+                    char b[16] = {};
+                    snapTiles = GetEnvironmentVariableA("GTA2DX9_CLASSIC_STALE_SNAP", b, sizeof b) ? static_cast<float>(atof(b))
+                                                                                                    : ViewModes().classicStaleSnap;
+                    if (snapTiles < 0.0f) snapTiles = 0.0f;
+                }
+                const float ox = locatedX_ - transitionFrom_.position.x, oz = locatedZ_ - transitionFrom_.position.z;
+                const float off = std::sqrt(ox * ox + oz * oz);
+                if (snapTiles > 0.0f && off > snapTiles) {
+                    Log("view: the classic camera is %.1f tiles from him (stale after a jump): the move starts over him", off);
+                    transitionFrom_.position.x += ox;
+                    transitionFrom_.position.z += oz;
+                }
+            }
             // FIX-CAMERA-5 (feel23): between the two street views (third <-> first) the move is
             // short (the classic -> third move is the reference for how a switch should feel); a
             // 1.4 s glide from the chase eye into the cab at speed left the player with neither view.
@@ -3610,6 +3675,21 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
             propMin = carMin = pedMin = 9.0f; insideFrames = 0;
         }
     }
+    // QA5090-TDR-3 repro (test only): GTA2DX9_REMIX_CUT_STORM=P puts the street-view lens 6 tiles aside for one frame every
+    // P frames (P=1: every other frame), each move a meant jump, so Remix cuts at that pace (a cut a frame at P=1). The
+    // runtime's per-cut micromap swap is then exercised hundreds of times a minute instead of a few times an hour.
+    {
+        static const int stormP = [] { char b[16] = {}; return GetEnvironmentVariableA("GTA2DX9_REMIX_CUT_STORM", b, sizeof b) ? atoi(b) : 0; }();
+        static long stormJumps = 0;
+        if (stormP > 0 && mode != ViewMode::Classic && transitionT_ >= 1.0f && (frameCount_ % (stormP + 1)) == 0) {
+            gta2::Vec3 p = camera_.Position();
+            p.x += 6.0f;
+            camera_.SetPosition(p);
+            shown.position = p;
+            g_cutMeantFrame = frameCount_;
+            if ((++stormJumps % 500) == 1) Log("view: Remix cut storm: %ld jumps (every %d frames)", stormJumps, stormP + 1);
+        }
+    }
     // QA5090-TDR-2 (5090 r50 soak: the GPU lost 0.35 s into a V from classic to third person on foot, 139th switch;
     // nvlddmkm 13 'SM Warp Exception: MMU Fault' on every SM, as on 14 Nov). Remix takes any frame whose camera moved
     // more than rtx.uniqueObjectDistance (1 tile in our rtx.conf) for a camera cut, and on each one it re-creates the
@@ -3637,7 +3717,46 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
         const float guard = !renderer_.IsRemixDevice() && guardPlain > 0.0f ? guardPlain : guardFrac * (std::min)(distNow, 1000.0f);
         bool meant = frameCount_ - g_cutMeantFrame <= 1;
         if (locatedValid_ && havePlayerG && std::hypot(locatedX_ - prevPX, locatedZ_ - prevPZ) > 3.0f) meant = true;
-        if (guard > 0.0f && haveG && prevFrameG + 1 == frameCount_ && !meant) {
+        // QA5090-TDR-3 (8 h soak r110 br8h_06: device lost 0.5 s after the Remix camera cut of a warp; NRC no longer re-made):
+        // on a camera cut the runtime (SceneManager::prepareSceneData) replaces its OpacityMicromapManager, freeing the old
+        // micromaps, without the BLAS invalidation its own 'OMM disabled' path does; BLASes kept across the cut still point at
+        // the freed micromaps and the next traces fault (nvlddmkm 13 MMU Fault, the same warp PC every time). [camera]
+        // remix_omm=2: the cut waits remix_cut_hold_frames frames on the last pose with the micromaps switched off (the
+        // runtime's clean path) and they come back remix_omm_back_frames frames after it. remix_omm=0 has them off for
+        // good, 1 is the runtime's own (remix_api.cpp).
+        static bool pendingCut = false, ommOff = false;
+        static int holdLeft = 0, ommBackAt = -1;
+        static float prevYawG = 0.0f, prevPitchG = 0.0f, prevRollG = 0.0f, prevFovG = 0.0f;
+        static long safeCuts = 0;
+        const bool cutSafe = guardFrac > 0.0f && renderer_.IsRemixDevice() && RemixOmmMode() == 2 && RemixApiAvailable();
+        const bool consecutive = haveG && prevFrameG + 1 == frameCount_;
+        const auto holdPose = [&]() {
+            camera_.SetPosition(prevG);
+            camera_.SetOrientation(prevYawG, prevPitchG);
+            camera_.SetRoll(prevRollG);
+            camera_.SetFovY(prevFovG);
+            shown.position = prevG;
+            shown.yaw = prevYawG;
+            shown.pitch = prevPitchG;
+            shown.roll = prevRollG;
+            shown.fov = prevFovG;
+        };
+        bool cutHere = false;
+        if (pendingCut) {
+            if (consecutive && holdLeft > 0) {
+                --holdLeft;
+                holdPose();
+            } else {
+                pendingCut = false;
+                cutHere = true;
+                ++safeCuts;
+                Log("view: Remix cut with the opacity micromaps off (%ld so far)", safeCuts);
+            }
+        } else if (guard > 0.0f && consecutive && meant && cutSafe) {
+            const gta2::Vec3 d = camera_.Position() - prevG;
+            if (d.x * d.x + d.y * d.y + d.z * d.z > guard * guard) cutHere = true;   // a meant jump: held below
+        }
+        if (guard > 0.0f && consecutive && !meant && !pendingCut && !cutHere) {
             gta2::Vec3 p = camera_.Position();
             const gta2::Vec3 d = p - prevG;
             const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
@@ -3646,6 +3765,7 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
                 if (len > (std::max)(40.0f, guard * 4.0f) || lagFor > 3.0f) {
                     ++letGo;
                     lagFor = 0.0f;
+                    cutHere = true;
                     Log("view: Remix cut guard: the lens is %.1f tiles from its pose (%s, t=%.2f): one cut (%ld so far)", len,
                         ViewModeName(mode), transitionT_, letGo);
                 } else {
@@ -3672,8 +3792,27 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
         } else {
             lagFor = 0.0f;
         }
+        // QA5090-TDR-3: a cut about to happen (a meant jump or the guard's one cut) is first held on the last pose while the
+        // micromaps go off; the frame the hold ends is the cut (pendingCut above).
+        if (cutHere && cutSafe && !ommOff && !pendingCut && consecutive) {
+            if (RemixSetOmm(false)) {
+                ommOff = true;
+                pendingCut = true;
+                holdLeft = RemixCutHoldFrames() - 1;
+                holdPose();
+                cutHere = false;
+            }
+        }
+        if (cutHere && ommOff) ommBackAt = frameCount_ + RemixOmmBackFrames();
+        if (ommOff && !pendingCut && ommBackAt >= 0 && frameCount_ >= ommBackAt) {
+            if (RemixSetOmm(true)) { ommOff = false; ommBackAt = -1; }
+        }
         haveG = true;
         prevG = camera_.Position();
+        prevYawG = camera_.Yaw();
+        prevPitchG = camera_.Pitch();
+        prevRollG = camera_.Roll();
+        prevFovG = camera_.FovY();
         prevFrameG = frameCount_;
         havePlayerG = locatedValid_;
         prevPX = locatedX_;
@@ -3957,9 +4096,17 @@ void WorldView::CheckDrawnShape(int corners) {
 // transition's blend. The sun stands where the ini says, or follows the
 // day/night clock when asked to. Under a Remix runtime with an atmosphere of
 // its own the dome is left out: that sky is the real one.
+double g_badasCarParts[16] = {};
+const char* const* g_badasCarPartNames = nullptr;
+int g_badasCarPartCount = 0;
+// AUTO-DRIVE / BADAS: this frame's sky, for the dashcam pass (BadasDashcamPass).
+struct BadasSky { bool valid; gta2::SkyColours colours; float blend; double seconds; };
+BadasSky g_badasSky = {};
+
 void WorldView::DrawSkyAndShading() {
     const gta2::SkySettings& sky = gta2::SkyConfig();
     const float blend = (sky.enabled && worldUploaded_ && !RemixApiHasAtmosphere()) ? skyBlend_ : 0.0f;
+    g_badasSky.valid = false;
     if (blend <= 0.0f) {
         renderer_.SetWorldShading(gta2::WorldShading{});
         return;
@@ -4007,6 +4154,7 @@ void WorldView::DrawSkyAndShading() {
     const double seconds = RegressClock(static_cast<double>(counter.QuadPart) / static_cast<double>(frequency.QuadPart));
     renderer_.SetWaterClock(seconds);
     renderer_.DrawSky(camera_, sky, colours, blend, seconds);
+    g_badasSky = {true, colours, blend, seconds};   // AUTO-DRIVE / BADAS: the dashcam pass draws the same sky
 }
 
 // FIX-PERF-VSWITCH: the first V of a session froze the game for 0.5-9 s (defect
@@ -4166,10 +4314,111 @@ void WorldView::GhostStreetFrame() {
         frameCount_, 1000.0 * static_cast<double>(b.QuadPart - a.QuadPart) / static_cast<double>(f.QuadPart));
 }
 
+// AUTO-DRIVE / BADAS: the dashcam frame for the safety model (badas_link.h, docs/auto-drive.md "BADAS"). The world and
+// the sprite pass again, from a camera on the player's windscreen (1.4 m up, 75 degrees across, pitched 3 degrees down,
+// BADAS's dashcams), into a 256x256 target of the link's own with every device state captured before and put back
+// after. Never on the Remix device (the sprite pass submits Remix API instances: a second pass would put every car
+// in the path-traced scene twice): there the link downsamples the main view in first person instead.
+void WorldView::BadasDashcamPass() {
+    gta2dx9::BadasSetAutoDrive(AutoDriveActive());   // the link runs while Auto Drive drives (or brakes), or with badas=1
+    const PlayerState& p = g_viewPlayer;
+    gta2dx9::BadasCar car;
+    car.valid = worldUploaded_ && p.valid && p.inVehicle && !p.train && p.facingKnown && p.vehicle;
+    car.vehicle = p.vehicle;
+    car.x = p.x; car.y = p.y; car.z = p.z;
+    car.dirX = p.dirX; car.dirY = p.dirY;
+    // the drawn body's nose (this frame's footprint of his car): the dashcam rides just ahead of it, outside the body
+    if (car.valid && p.vehicleSprite) {
+        CarFootprint feet[96];
+        const int nf = CarBodiesFootprints(feet, 96);
+        for (int i = 0; i < nf; ++i) {
+            if (feet[i].object != reinterpret_cast<uintptr_t>(p.vehicleSprite)) continue;
+            const float H = static_cast<float>(gta2::kMapHeight);
+            const float nx = feet[i].cx + feet[i].fx * feet[i].hz, ny = H - (feet[i].cz + feet[i].fz * feet[i].hz);   // game frame
+            const float ahead = (nx - p.x) * p.dirX + (ny - p.y) * p.dirY;
+            if (ahead > 0.2f && ahead < 2.5f) car.nose = ahead;
+            break;
+        }
+        float deck = 0.0f, roof = 0.0f, windscreen = 0.0f, halfWidth = 0.0f;
+        if (CarBodiesCabin(p.vehicleSprite, &deck, &roof, &windscreen, &halfWidth) && roof > 0.15f && windscreen > -1.0f &&
+            windscreen < 2.0f) {
+            car.haveCabin = true;
+            car.windscreen = windscreen;
+            car.roof = roof;
+        }
+    }
+    const ViewMode mode = CurrentViewMode();
+    const bool street = g_presentStreet && !g_viewMoving && mode != ViewMode::Classic && transitionT_ >= 1.0f;
+    const bool paused = game::FocusPausedFlag() != 0;
+    IDirect3DDevice9* device = renderer_.Device();
+    if (!gta2dx9::BadasFrame(device, worldUploaded_ && !map_.Empty(), paused, street, renderer_.IsRemixDevice(),
+                             street && mode == ViewMode::FirstPerson, car))
+        return;
+    // One dashcam (more only in an evaluation recording, GTA2DX9_BADAS_EVAL_CAMS). The sprite pass runs as a secondary
+    // pass: near and ahead only (cars and quads 15 blocks, figures and props 5), the per-frame state kept, and with the
+    // windscreen mount the player's own car left out (live_geometry.h LiveSetSecondaryPass).
+    LARGE_INTEGER t0, t1, t2, f;
+    QueryPerformanceCounter(&t0);
+    double passWorld = 0.0, passLive = 0.0;
+    for (int ci = 0; ci < gta2dx9::BadasCameraCount(); ++ci) {
+        gta2dx9::BadasSelectCamera(ci);
+        float eye[3], yaw = 0.0f, pitch = 0.0f, fovY = 1.0f;
+        gta2dx9::BadasDashcamCamera(eye, &yaw, &pitch, &fovY, renderer_.Width(), renderer_.Height());
+        gta2::Camera cam = camera_;
+        cam.SetPosition(gta2::Vec3{eye[0], eye[1], eye[2]});
+        cam.SetOrientation(yaw, pitch);
+        cam.SetRoll(0.0f);
+        cam.SetFovY(fovY);
+        cam.SetNearZ(0.05f);
+        if (!gta2dx9::BadasBeginCapture(device)) break;
+        QueryPerformanceCounter(&t0);
+        if (g_badasSky.valid) renderer_.DrawSky(cam, gta2::SkyConfig(), g_badasSky.colours, g_badasSky.blend, g_badasSky.seconds);
+        renderer_.DrawWorld(cam);
+        QueryPerformanceCounter(&t1);
+        LiveSetSecondaryPass(true, gta2dx9::BadasHideOwnCar() ? p.vehicleSprite : nullptr, 15.0f, 5.0f);
+        live_.Draw(device, cam, renderer_.Width(), renderer_.Height());
+        LiveSetSecondaryPass(false, nullptr, 0.0f, 0.0f);
+        QueryPerformanceCounter(&t2);
+        {   // the dashcam's cars by part (car_bodies.cpp), logged with the pass's cost
+            const double* pm = nullptr; const char* const* pn = nullptr;
+            const int np = CarBodiesPartStats(&pm, &pn);
+            for (int k = 0; k < np && k < 16; ++k) g_badasCarParts[k] += pm[k];
+            g_badasCarPartNames = pn; g_badasCarPartCount = np;
+        }
+        gta2dx9::BadasEndCapture(device);
+        QueryPerformanceFrequency(&f);
+        passWorld += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(f.QuadPart);
+        passLive += 1000.0 * static_cast<double>(t2.QuadPart - t1.QuadPart) / static_cast<double>(f.QuadPart);
+    }
+    gta2dx9::BadasSelectCamera(0);
+    // the pass's own cost, world and sprite pass apart (every 80 passes, 10 s at 8 Hz)
+    static double worldMs = 0.0, liveMs = 0.0, stageMs[kDrawStages] = {};
+    static int passes = 0;
+    worldMs += passWorld;
+    liveMs += passLive;
+    for (int i = 0; i < kDrawStages; ++i) stageMs[i] += LiveDrawStageMs()[i];
+    if (++passes == 80) {
+        Log("badas: dashcam pass CPU: sky+world %.2f ms, sprite pass %.2f ms (setup %.2f loop %.2f skid %.2f issue %.2f cars %.2f "
+            "props %.2f objects %.2f peds %.2f rest %.2f) (mean of 80)", worldMs / 80.0, liveMs / 80.0, stageMs[0] / 80, stageMs[1] / 80,
+            stageMs[2] / 80, stageMs[3] / 80, stageMs[4] / 80, stageMs[5] / 80, stageMs[6] / 80, stageMs[7] / 80, stageMs[8] / 80);
+        if (g_badasCarPartNames) {
+            char line[512]; int at = 0;
+            for (int k = 0; k < g_badasCarPartCount && k < 16 && at < 480; ++k)
+                at += snprintf(line + at, sizeof line - at, " %s %.2f", g_badasCarPartNames[k], g_badasCarParts[k] / 80.0);
+            Log("badas: dashcam cars by part (ms):%s", line);
+        }
+        for (double& v : g_badasCarParts) v = 0.0;
+        worldMs = liveMs = 0.0;
+        for (double& v : stageMs) v = 0.0;
+        passes = 0;
+    }
+}
+
 void WorldView::RenderFrame() {
     LARGE_INTEGER entryStamp;
     QueryPerformanceCounter(&entryStamp);
     if (!EnsureDevice()) return;
+    gta2dx9::BadasPoll(renderer_.Device());   // AUTO-DRIVE / BADAS: finished dashcam frames, read back before this frame queues any draw
     if (FrameLogEnabled()) FrameLogAttachDevice(renderer_.Device());
     MemStatsTick();   // FIX-PERF-4: the per-minute `mem:` line; an allocation failure holds classic
 
@@ -4523,6 +4772,9 @@ void WorldView::RenderFrame() {
         // Sprites and the captured block shapes are real world geometry, so they
         // are depth tested against the static mesh rather than painted over it.
         live_.Draw(renderer_.Device(), camera_, renderer_.Width(), renderer_.Height());
+        // AD-VIZ: the Auto Drive ribbon, mode lines, route chevrons, beacon and hazard outline (ad_viz.cpp; nothing
+        // while Auto Drive is off, so the classic view stays the game's).
+        AdVizDrawWorld(renderer_.Device(), camera_, frameCount_, renderer_.IsRemixDevice(), g_presentStreet);
         // WEATHER-V2: the wet ground under Remix (API instances; nothing on the plain renderer
         // or in the classic view, the layer's alpha follows the street mix).
         if (renderer_.IsRemixDevice() && worldUploaded_ && !map_.Empty()) {
@@ -4546,6 +4798,11 @@ void WorldView::RenderFrame() {
             SetCarWetLevel(level);
         }
         renderer_.EndWorldShading();
+        // AUTO-DRIVE / BADAS: the dashcam frame (8 Hz of game time, only while the link runs): drawn offscreen here,
+        // after the main world is resolved (the post pass is no longer active or recording casters), or the main view
+        // downsampled (Remix, first person). badas_link.h.
+        BadasDashcamPass();
+        if (gta2dx9::BadasWantsMainView()) gta2dx9::BadasCaptureMainView(renderer_.Device());
         // LIGHTING-V1: the plain classic view takes the hour too (the street views and the Remix classic view already
         // do): graded here, after the world and its sprites and before the 2D layer, so the HUD stays as drawn.
         TimeOfDaySetClassicWeight(1.0f - skyBlend_);   // LIGHTING-CLASSIC: the Remix classic exposure bias follows the move
@@ -4578,9 +4835,11 @@ void WorldView::RenderFrame() {
         }
         // CITYMAP-1: the map's keys and the route's progress; the street views' ground chevrons under the HUD
         CityMapUpdate(renderer_.Device(), renderer_.Width(), renderer_.Height(), window_, worldUploaded_);
+        AutoDriveUpdate(worldUploaded_);   // AUTO-DRIVE: the self-driving car's keys (after the map's, which can start it)
         CityMapDrawWorld(renderer_.Device(), renderer_.Width(), renderer_.Height());
         Hud3dHoldForSwitch(dissolveActive_);   // the kept classic frame carries the game's HUD (pm7)
         Hud3dRender(renderer_.Device(), renderer_.Width(), renderer_.Height(), map_, worldUploaded_);   // MODERN HUD (hud3d.cpp)
+        AdVizDrawHud(renderer_.Device(), renderer_.Width(), renderer_.Height());   // AD-VIZ: the Auto Drive card and cues
         // The view switch out of the classic view (BEV-PURITY). The street view's renderer
         // draws its own figures, photo tiles, sky and HUD from the very first frame of the
         // move, while the camera is still at the classic camera, so V changed the top-down

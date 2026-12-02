@@ -68,6 +68,12 @@ const char* RemixApiStatusText();
 bool RemixSetConfig(const char* key, const char* value);
 // QA5090-TDR-2: the rtx.uniqueObjectDistance pushed at start ([camera] remix_cut_distance), 0 when none was.
 float RemixCutDistancePushed();
+// QA5090-TDR-3: the opacity-micromap mode ([camera] remix_omm: 0 off, 1 the runtime's own, 2 off around our cuts), the
+// frames a cut is held for, the frames after it the micromaps stay off, and the push itself.
+int RemixOmmMode();
+int RemixCutHoldFrames();
+int RemixOmmBackFrames();
+bool RemixSetOmm(bool on);
 
 // The fork's game-value store (remixapi_SetGameValue / GetGameValue): a string map the
 // runtime's graph components and its weather blender read by name (__weather.target is a

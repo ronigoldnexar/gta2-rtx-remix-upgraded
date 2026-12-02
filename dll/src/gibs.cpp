@@ -47,6 +47,7 @@
 //   own idea of the body is untouched.
 
 #include "gibs.h"
+#include "exe_guards.h"
 
 #include "compat.h"
 
@@ -298,6 +299,7 @@ void ThrowGibs(const uint8_t* ped) {
 // runs. File scope and __stdcall so the thunk below can call it by name.
 static void __stdcall GibsOnPedDeath(uint8_t* ped) ASM_NAME("_GibsOnPedDeath@4");
 ASM_USED static void __stdcall GibsOnPedDeath(uint8_t* ped) {
+    gta2dx9::ExeGuardsOnPedDeath(ped);   // FIX-CRASH-WARP: every death passes here, gibs on or off
     if (!g_gibs || !game::PlausiblePointer(ped)) return;
     const int32_t cause = *reinterpret_cast<const int32_t*>(ped + game::kPedDamageCause);
     const bool byCar = cause == game::kDamageCarHit || cause == game::kDamageRunOver;

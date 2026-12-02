@@ -12,6 +12,7 @@
 
 #include "compat.h"
 #include "game_access.h"
+#include "model_store.h"   // WarmTexture (QA5090-HITCH6)
 #include "log.h"
 #include "view_modes.h"
 
@@ -135,6 +136,9 @@ float BillowDensity(float u, float v, int cell) {
 
 bool EnsureTextures(IDirect3DDevice9* device) {
     if (g_texDevice != device) { ReleaseTextures(); g_texDevice = device; }
+    if (g_billowTex && g_smokeTex && g_glowTex && g_ringTex) return true;
+    const double t0 = Now();
+    struct Said { double t0; ~Said() { Log("explosions: billow, smoke, glow and ring textures made in %.1f ms", (Now() - t0) * 1000.0); } } said{t0};
     if (!g_billowTex) {
         g_billowTex = MakeTexture(device, 256, 2, [](float u, float v, int cell, float* rgb, float* a) {
             const float d = BillowDensity(u, v, cell);
@@ -632,6 +636,16 @@ void ExplosionFxGameTick() {
     if (ok) g_healthLogIn = 60;
     Log("devtools: %s on car %p at the frame's start: %s, damage %d -> %d", blast ? "force_blast" : "force_burn",
         static_cast<const void*>(car), !listed ? "the car is gone" : (ok ? "the game's damage routine called" : "failed"), before, after);
+}
+
+// QA5090-HITCH6 (5090 r131/r132: the first rocket, electro or car blast of a session 113-133 ms in the sprites stage):
+// the four procedural textures (noise per texel, ~3 x 256x256) were made, uploaded and first seen by Remix in the
+// frame of the first blast. Made with the level instead, each drawn once off screen (model_store WarmTexture) so the
+// upload and the Remix texture hash happen then too.
+void ExplosionFxWarm(IDirect3DDevice9* device) {
+    if (!device || (g_texDevice == device && g_billowTex && g_smokeTex && g_glowTex && g_ringTex)) return;
+    if (!EnsureTextures(device)) return;
+    for (IDirect3DTexture9* t : {g_billowTex, g_smokeTex, g_glowTex, g_ringTex}) WarmTexture(device, t);
 }
 
 void ExplosionFxDraw(IDirect3DDevice9* device, const gta2::Vec3& f, DWORD fvf) {
