@@ -560,6 +560,7 @@ struct Drive {
     int hitsOurs = 0;
     bool wallAhead = false;
     double wallSince = -1;
+    bool offSurfaceTurn = false;
     int forceSteer = 0;
     double forceSteerUntil = 0;
     bool manoeuvre = false;
@@ -895,6 +896,15 @@ const Other* ArcBlocked(float dist, int steer, float margin) {
     return best;
 }
 
+// He stands where the map has no road or pavement on his level.
+bool OffSurface() {
+    const Level* L = CityMapLevel();
+    if (!L) return false;
+    const Drive& d = g_d;
+    auto level = [&](int n) { return n >= 0 && std::fabs(L->Nodes()[n].z + 1 - d.z) < 0.9f; };
+    return !level(L->Snap(d.x, d.y, d.z, citymap::kCar, 0, false)) && !level(L->Snap(d.x, d.y, d.z, citymap::kWalk, 0, false));
+}
+
 // No surface a car or a person can stand on (a building, the water) under the leading corners of the car's box
 // driven `dist` blocks (< 0: backing) on the arc of `steer` (as ArcHits).
 const char* WallOnArc(float dist, int steer) {
@@ -1060,12 +1070,12 @@ float PlanSpeed(double now) {
             // merging (off the lane line or manoeuvring): a car coming up from behind on the side he moves to, where it
             // will be in 0.5-1.5 s (ad_v_wil_day: pulling off the start into the lane, swiped by a car doing 3.4 blocks/s)
             if (!o.ped && o.speed > 0.5f && (r.off > 0.4f || d.manoeuvre) && std::fabs(-rx * hy2 + ry * hx2) > 0.35f &&
-                (o.vx * -rx + o.vy * -ry) > 0.0f && std::hypot(rx, ry) < 8.0f) {
+                (o.vx * -rx + o.vy * -ry) > 0.0f && std::hypot(rx, ry) < 6.0f) {
                 const int steerM = now < d.forceSteerUntil ? d.forceSteer : std::fabs(d.lastAlpha) > 0.3f ? (d.lastAlpha > 0 ? 1 : -1) : 0;
                 bool merge = false;
-                for (float t = 0.5f; !merge && t <= 1.51f; t += 0.5f) {
+                for (float t = 0.5f; !merge && t <= 1.01f; t += 0.5f) {   // (1.5 s waited for ever at a busy road: ad_k)
                     Other f = o; f.x += o.vx * t; f.y += o.vy * t;
-                    merge = ArcHits(f, (std::max)(ext, v * t + 0.8f), steerM, 0.25f);
+                    merge = ArcHits(f, (std::max)(ext, v * t + 0.6f), steerM, 0.15f);
                 }
                 if (merge) {
                     limit(0.0f, "giving way to a car");
@@ -1159,6 +1169,9 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
     // facing well away from the route (a start the wrong way round, a spin): back round towards it
     // (or a wall ahead with no lock clear of it for 1.5 s: back out the same way)
     const bool walled = d.wallAhead && d.wallSince > 0 && now - d.wallSince > 1.5;
+    // facing away somewhere the map's surfaces do not describe (a raised yard: 154.5,93.4 in Downtown backed into its
+    // walls blind): no turning round there
+    if (std::fabs(alpha) > 1.9f && OffSurface()) { d.offSurfaceTurn = true; return 0; }
     if ((std::fabs(alpha) > 1.9f || walled) && v < 2.0f && now > d.reverseUntil && now > d.forwardTurnUntil) {
         d.wallSince = -1;
         // reversing with the wheel the other way swings the nose to the target; that lock, else straight, else the other
@@ -1511,6 +1524,7 @@ void AutoDriveStep(bool worldLoaded) {
         mode = AutoDriveMode::BadasBrake;
         g_d.anchorT = now;   // braking for BADAS is not being stuck
     }
+    if (g_d.offSurfaceTurn) { HandBack("off the road, facing away: take the wheel"); return; }
     // give-ups (QA r131): boxed in (held in front by a car or a person at a standstill while backing up was refused),
     // or no progress for a minute that is not a red light or a give-way
     {
