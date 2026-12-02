@@ -49,6 +49,8 @@ void ExplosionFxSetEye(float x, float y, float z);
 // The eye last set (FIX-FX-2: the fire light dims round it); false when no street view drew lately.
 bool ExplosionFxEye(float eye[3]);
 void ExplosionFxDraw(IDirect3DDevice9* device, const gta2::Vec3& forward, DWORD fvf);
+// QA5090-HITCH6: the blast textures made and uploaded ahead (the level's warm-up), not in the first blast's frame.
+void ExplosionFxWarm(IDirect3DDevice9* device);
 
 // The strongest light the blasts cast right now: where, its colour (may exceed 1) and
 // reach in tiles. False when nothing is lit.
