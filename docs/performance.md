@@ -2388,3 +2388,43 @@ The vreg re-seed of 849f8a79 found the pavement people of `cityinfo_chase` / `ci
 
 5090 recipe addition: `grep -E "held .* ms in the picture|made ready over"`: every M under ~200 ms; a few "held to
 the cap" right after a warp are expected.
+
+## r131/r132 hitches (2 Dec 2026, QA5090-HITCH6): the first blast, present-bound 100 ms frames, ad_night 225 ms
+
+**(a) The first blast of a session (113-133 ms, sprites stage).** `explosion_fx.cpp` made its four procedural
+textures (billow, smoke, glow, ring: noise per texel, three 256x256 and a 64x64) on the render thread in the frame of
+the first blast, and Remix saw four new textures there too. They take 129.7 ms of CPU on Tokyo (`explosions: billow,
+smoke, glow and ring textures made in ...`). Fix: `ExplosionFxWarm`, called from the level warm-up once per device, makes
+them and draws each once off screen (`WarmTexture`, as the model textures). Tokyo, forced car blasts
+(`gamerun/keys_h100_blast.sh`, `[devtools] force_blast`): first blast frame 217 ms -> 81 ms. The rest of that frame on
+Tokyo is the game's own sprite loop and a charred wreck texture a frame (`models: charred wreck copy of ...`, 30 ms
+for a 512x512 on Tokyo; on the 5090 these stay under 100 ms: r131 worst 82 ms, as `force_blast` skips the burning phase
+in which VEHICLE-ART-3 makes them ahead).
+
+**(b) Present-bound frames of 100-118 ms.** The game runs at `fps_cap=30` and the frames the 5090 delivers are
+quantised to 33.3 ms steps: in r131/r132 the frame-time histogram of present-bound hitch lines has its peaks at 60-68
+(2 steps) and 98-101 ms (3 steps) and almost nothing between 102 and 112. A "100.3 ms" frame is a frame whose GPU work
+passed 66.7 ms by a little; our limiter (`frame_limiter.cpp`) re-bases when late, so the step is not ours. In the 19
+scenarios run in both r100 and r131/r132 (the 14-scenario matrix, stairs, vswitch, soak), frames of 94-108 ms outside
+level load: r100 2, r131 6, r132 12 (soak 0 / 3 / 10); frames of 108 ms or more: r100 5, r131 0, r132 2; 2-step frames
+(60-70 ms) about the same (r100 soak 86, r132 76). So the 3-step frames are somewhat more frequent since r100; most of the
+rest of r131/r132's count is the new weapons_* and ad_* scenarios (blasts and fire under Remix). The suspect is
+TDR-3's micromaps off (`remix_omm=0`, alpha-tested cut-outs without opacity micromaps); r120 measured no average cost on
+the 5090 (rain night 45.0 vs 48.2 ms, clear noon 35.3 vs 35.9), and it is a crash fix (a runtime use-after-free on a
+camera cut), so it stays off. Not measured on Tokyo: the L4's Remix frames are 3-5x the 5090's, so neither the 66.7 ms
+line nor the quantisation carries over.
+Proposed criterion: **no frame of 4 steps or more (>= 125 ms) outside level load**; 3-step frames (94-108 ms,
+present-bound) are reported per scenario and allowed up to 1 per 5 minutes of play (r131: soak 3 in 45.5 min, weapons_night
+5 in its blasts). With it, r131 fails only on the first blast (fixed above) and ad_night's 225 ms; r132 only on the first blast. r132's
+other two over 108 ms pass it: car_golden 118 ms (the first street frame after the V: 14 cars measured at once, hull
+draws 33 ms, peds 12 ms, present 41 ms) and storm_warps 116.7 ms (present 105.6 ms).
+
+**(c) ad_night 225 ms (present 206.7 ms).** One frame 3.1 s after the van's blast, during the WASTED beat camera, before
+the wreck model swap: nothing of ours in that frame (sprites 12.8, world 4.0), present alone 207 ms, a single frame (the
+next ones normal). A Remix-side event (one-off GPU work: an acceleration-structure rebuild or a new material's pipeline
+after the camera cut of the beat camera); Tokyo's plain renderer shows the same shape once after a chained 320-particle
+blast (out/blast_fix1 @1194, present 199 ms). Lever if the 5090 shows it again: fewer smoke billboards under Remix
+(`[effects]` explosion smoke), to be A/B'd there.
+
+5090 recipe additions: `grep "explosions: billow"` once near the level start (not at the first blast); the first
+`explosions: blast` frame's `hitch`/`slow sprites` line under 60 ms; frames of 125 ms or more outside level load: none.
