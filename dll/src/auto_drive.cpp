@@ -1631,7 +1631,7 @@ void AutoDriveStep(bool worldLoaded) {
         const char* h = g_d.hold;
         const bool waiting = !strcmp(h, "giving way to a car") || !strcmp(h, "too close") || !strcmp(h, "car beside") || !strcmp(h, "close quarters") ||
                              !strcmp(h, "waiting to turn round");
-        if (waiting && now - g_d.progressT > 20.0 && std::hypot(g_d.x - g_d.exitSwitchX, g_d.y - g_d.exitSwitchY) > 3.0f && CityMapLevel()) {
+        if (waiting && g_d.progressT > 0 && now - g_d.progressT > 20.0 && std::hypot(g_d.x - g_d.exitSwitchX, g_d.y - g_d.exitSwitchY) > 3.0f && CityMapLevel()) {
             Log("autodrive: waited %.0f s to get out at %.1f,%.1f ('%s'): another exit", now - g_d.progressT, g_d.x, g_d.y, h);
             BlockRoute(*CityMapLevel(), r.s + 0.3f, r.s + 3.0f, "yield timeout");
             g_d.exitSwitchX = g_d.x; g_d.exitSwitchY = g_d.y;
