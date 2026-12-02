@@ -217,6 +217,21 @@ class Mesh:
         self.poly1(key, pts, uvs, n)
 
     def poly1(self, key, pts, uvs, n):
+        if key[0] >= 0 and (key[1] & 6) == 2:
+            # KIT-BACKFACE: a tile-art wall piece is single sided, wound outward (cross . normal > 0, the world mesh's
+            # rule), so the renderer culls its back like the game's own walls. Double sided, the walls seen from behind
+            # (a camera standing inside a building, e.g. vreg yakuza1_chase) drew as solid screens the game's walls let
+            # you look through. The kit's own materials (awnings, escapes, canopies: open and thin) stay double sided.
+            for k in range(1, len(pts) - 1):
+                e1 = (pts[k][0] - pts[0][0], pts[k][1] - pts[0][1], pts[k][2] - pts[0][2])
+                e2 = (pts[k + 1][0] - pts[0][0], pts[k + 1][1] - pts[0][1], pts[k + 1][2] - pts[0][2])
+                cx = e1[1] * e2[2] - e1[2] * e2[1]; cy = e1[2] * e2[0] - e1[0] * e2[2]; cz = e1[0] * e2[1] - e1[1] * e2[0]
+                d = cx * n[0] + cy * n[1] + cz * n[2]
+                if abs(d) > 1e-12:
+                    if d < 0:
+                        pts = list(reversed(pts)); uvs = list(reversed(uvs))
+                    break
+            key = (key[0], key[1] & ~2)
         if self.detail:
             key = (key[0], key[1] | 32)
         vs, ix = self.g[key]
@@ -1290,6 +1305,12 @@ class Builder:
                         z0, z1 = H - (y + dy) - 1 + 0.15, H - y - 0.15
                         cuboid(self.mesh, "concrete", x0, x1, R, R + 0.55, z0, z1)
                         cuboid(self.mesh, "metal_dark", x0 - 0.03, x1 + 0.03, R + 0.55, R + 0.6, z0 - 0.03, z1 + 0.03, bottom=True)
+                        # not a bare block: a louvre (slats) along one long side, a service door on the other
+                        xm = (x0 + x1) / 2
+                        for k in range(4):
+                            yy = R + 0.12 + 0.1 * k
+                            cuboid(self.mesh, "metal_galv", xm - 0.35, xm + 0.35, yy, yy + 0.04, z0 - 0.012, z0)
+                        cuboid(self.mesh, "metal_dark", xm - 0.1, xm + 0.1, R, R + 0.38, z1, z1 + 0.012)
                         self.anchor("plant_room", x, y, R); self.anchor("plant_room", x + dx, y + dy, R)
                         used |= {(x, y), (x + dx, y + dy)}
                         stats["plant_rooms"] += 1

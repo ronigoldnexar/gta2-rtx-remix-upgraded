@@ -399,8 +399,11 @@ int ModelPrepareOneTextureRead(IDirect3DDevice9* device, const Model& model);
 // QA5090-HITCH4: the per-frame first-use budget (ms) shared by car bodies and pedestrian figures: what is left this
 // frame, and spending from it.
 constexpr double kModelFirstUseMsPerFrame = 6.0;
+// QA5090-HITCH5: the longest a car or a person in the picture is held for it (then the rest is made at once).
+constexpr ULONGLONG kModelHoldMaxMs = 150;
 double ModelFirstUseLeft(uint32_t frame);
 void ModelFirstUseSpend(double ms);
+bool ModelFirstUseHoldOn();   // GTA2DX9_FIRST_USE_HOLD=0 turns the holds off (A/B)
 // QA5090-HITCH4: one item of a figure's first draw (texture, buffers, Remix merged bake for the tints set now):
 // 1 made one, 0 all there, -1 waiting on the texture reader (not with `force`).
 int ModelFigurePrepareOne(IDirect3DDevice9* device, const Model& model, bool force);

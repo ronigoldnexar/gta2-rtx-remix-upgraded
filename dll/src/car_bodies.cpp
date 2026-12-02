@@ -2831,10 +2831,19 @@ constexpr int kHullReadWait = 20;   // frames a held car waits for the texture r
 std::unordered_set<const Model*> g_hullShown;
 int g_hullHeld = 0;
 std::unordered_map<const Model*, int> g_hullWait;   // models held, frames so far
-void HullReleaseDevice() { g_hullShown.clear(); g_hullWait.clear(); }
-bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, bool own) {
+// QA5090-HITCH5 (vreg re-seed of 849f8a79: the taxi of restart1_high missing 3.5 s after the warp): a car is held at
+// most kModelHoldMaxMs; past that whatever it still needs is made at once in that frame (a hitch for the last few
+// after a warp into a new crowd, never a car missing on screen).
+std::unordered_map<const Model*, ULONGLONG> g_hullFirstHeld;
+void HullReleaseDevice() { g_hullShown.clear(); g_hullWait.clear(); g_hullFirstHeld.clear(); }
+bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, bool ownCar) {
     if (g_hullShown.count(&model)) return true;
-    if (!device) return true;
+    if (!device || !ModelFirstUseHoldOn()) return true;
+    ULONGLONG& firstHeld = g_hullFirstHeld[&model];
+    const ULONGLONG nowTick = GetTickCount64();
+    if (!firstHeld) firstHeld = nowTick;
+    const bool overdue = nowTick - firstHeld > kModelHoldMaxMs;
+    const bool own = ownCar || overdue;
     const double budget = ModelFirstUseLeft(frame);   // QA5090-HITCH4: shared with the pedestrian figures
     int& waited = g_hullWait[&model];
     if (!own && budget <= 0.0) {   // the frame's budget spent by the cars before it: next frame
@@ -2864,7 +2873,7 @@ bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, b
     if (spent > 12.0) {
         static int slow = 0;
         if (slow++ < 40) Log("car bodies: %s%s: %d textures and %d mesh buffers made in %.1f ms in one frame%s", model.name.c_str(),
-                             own ? " (the player's car, made at once)" : "", texMade, bufMade, spent, ready ? "" : ", not ready yet");
+                             ownCar ? " (the player's car, made at once)" : own ? " (held to the cap, made at once)" : "", texMade, bufMade, spent, ready ? "" : ", not ready yet");
     }
     if (!ready) {
         if (waited++ == 0) ModelsWarmFirst(&model);
@@ -2872,10 +2881,12 @@ bool HullMayShow(IDirect3DDevice9* device, const Model& model, uint32_t frame, b
     }
     if (waited) {
         static int logged = 0;
-        if (logged++ < 40) Log("car bodies: %s made ready over %d frame(s) before its first draw (drawn from its sprite meanwhile)", model.name.c_str(), waited);
+        if (logged++ < 60) Log("car bodies: %s made ready over %d frame(s), %llu ms, before its first draw%s", model.name.c_str(), waited,
+                               static_cast<unsigned long long>(nowTick - firstHeld), overdue && !ownCar ? " (held to the cap: the rest made at once)" : "");
         ++g_hullHeld;
     }
     g_hullWait.erase(&model);
+    g_hullFirstHeld.erase(&model);
     g_hullShown.insert(&model);
     return true;
 }

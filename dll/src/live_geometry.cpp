@@ -801,6 +801,10 @@ void SetPedFigures(bool on) { g_pedFigures = on; }
 bool PedFigures() { return g_pedFigures; }
 namespace { bool g_groundModels = false; }
 void SetGroundModels(bool on) { g_groundModels = on; }
+// VREG-MAILBOX: how far the facade kit stands out of the walls at street level (plinth 0.185, piers 0.195;
+// 0 without the kit). The props set against a building keep their back this far off the map's wall.
+namespace { float g_wallPropClear = 0.0f; }
+void SetWallPropClearance(float depth) { g_wallPropClear = (std::max)(0.0f, depth); }
 // FIX-FP-ENTRY: from his eyes (plain renderer, figures on) his sprite is kept, never drawn, so his
 // boarding plan runs and the first-person eye can ride it (view_modes, BoardingPlayerEye).
 // GTA2DX9_FP_BOARD_EYE=0 turns it off (A/B).
@@ -5471,6 +5475,7 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
     static int s_placedKey[3] = {-100000, -100000, -100000};
     const int placedKey[3] = {static_cast<int>(std::floor(eye.x)), static_cast<int>(std::floor(eye.z)),
                               static_cast<int>(std::floor(eye.y))};
+    static float s_placedClear = -1.0f;   // the wall clearance the cache was placed with (a level load may change it)
     if (g_pass.on) {   // AUTO-DRIVE / BADAS: the main pass's placements, the near ones only
         if (s_placedMap != map) return;
         for (const Placed& c : s_placedCache) {
@@ -5480,7 +5485,7 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
             placed.back().d2 = dx * dx + dz * dz;
         }
     } else if (s_placedMap == map && placedKey[0] == s_placedKey[0] && placedKey[1] == s_placedKey[1] &&
-        placedKey[2] == s_placedKey[2]) {
+        placedKey[2] == s_placedKey[2] && s_placedClear == g_wallPropClear) {
         placed = s_placedCache;
         for (Placed& p : placed) {
             const float dx = p.x - eye.x, dz = p.z - eye.z;
@@ -5768,6 +5773,18 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
                     ox = wallDx * 0.40f;
                     oz = wallDz * 0.40f;
                 }
+                if (g_wallPropClear > 0.0f) {
+                    // VREG-MAILBOX (vreg m37_street): with the facade kit on, the wall's plinth and piers stand up to
+                    // ~0.2 block proud of the map's wall, and a prop set against the map's wall (the mailbox 0.10 off
+                    // it) was swallowed by the kit, only a sliver of its door showing. Its back now keeps clear of
+                    // the kit. The mailbox's back is its +z (yaw above); the others are taken round.
+                    const float back = model == mailbox ? model->boundsMax.z * scale
+                                                        : 0.5f * (std::max)(model->Width(), model->Length()) * scale;
+                    const float base = model == mailbox ? 0.40f : 0.34f;
+                    const float off = (std::min)(base, (std::max)(0.0f, 0.5f - g_wallPropClear - back));
+                    ox = wallDx * off;
+                    oz = wallDz * off;
+                }
             }
             if (!model) continue;
             float floor = static_cast<float>(topLevel);
@@ -5919,6 +5936,7 @@ void LiveGeometry::DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye) {
     s_placedCache = placed;
     s_placedMap = map;
     for (int k = 0; k < 3; ++k) s_placedKey[k] = placedKey[k];
+    s_placedClear = g_wallPropClear;
     }   // the placement scan
     // FIX-COLLISION (prop_collision.h): the props are solid for the player on foot. A bin
     // he shoved is drawn where it went; the shapes near him, those behind the camera too,
@@ -13511,7 +13529,7 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
             const bool figInPicture = !BehindView(gx, cy, gz, 0.6f) && !OutsideViewFrustum(gx, cy, gz, 0.75f);
             // (outside the picture only within 12 blocks: the bakes' cache keeps 256 and lets go of what has not been
             // drawn for 3 s, so bakes made for the far crowd would only push out the near crowd's)
-            if (model && !heroFigure && streetFigures && !sprite.shadowOnly && (figInPicture || figDx * figDx + figDz * figDz < 144.0f)) {
+            if (model && !heroFigure && streetFigures && !sprite.shadowOnly && ModelFirstUseHoldOn() && (figInPicture || figDx * figDx + figDz * figDz < 144.0f)) {
                 // keyed by what his draw makes (avatar, head, accessories, tints, swaps), not by his record's address
                 // (a record changes in place when the game reuses a ped's slot)
                 std::string figKey;
@@ -13528,23 +13546,32 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                 }
                 static std::set<std::string> s_figReady;
                 static std::map<std::string, int> s_figWait;
+                static std::map<std::string, ULONGLONG> s_figFirstHeld;   // QA5090-HITCH5: first frame held in the picture
                 if (s_figReady.size() > 4096) s_figReady.clear();   // (only bounds the set: a cleared entry is checked again)
                 if (!s_figReady.count(figKey)) {
-                    const double budget = ModelFirstUseLeft(g_carFrame);
+                    double budget = ModelFirstUseLeft(g_carFrame);
                     int& waited = s_figWait[figKey];
+                    // QA5090-HITCH5 (vreg re-seed of 849f8a79: the pavement crowd of cityinfo_chase/_street missing in every
+                    // capture 3 s after the warp, a whole new crowd queued behind 6 ms a frame): held in the picture at most
+                    // kModelHoldMaxMs, then the rest is made at once (budget ignored, files read here).
+                    const ULONGLONG nowTick = GetTickCount64();
+                    ULONGLONG firstHeld = 0;
+                    if (figInPicture) { ULONGLONG& fh = s_figFirstHeld[figKey]; if (!fh) fh = nowTick; firstHeld = fh; }
+                    const bool overdue = firstHeld && nowTick - firstHeld > kModelHoldMaxMs;
+                    if (overdue) budget = 1e9;
                     bool ready = false;
                     if (budget > 0.0) {
                         ModelSetBakeTints(IdentityBakeTints());
                         if (ident.zoned) ModelSetZoneTints(ident.zone[0], ident.zone[1], ident.zoneHair ? ident.zone[2] : nullptr);
                         if (ident.tinted) ModelSetPaintTint(ident.tint);
                         ModelSetTextureSwaps(ident.texFrom, ident.texTo, ident.texSwaps);
-                        const bool force = waited >= 20;   // the reader had 20 frames: read here
+                        const bool force = waited >= 20 || overdue;   // the reader had 20 frames (or he is overdue): read here
                         const Model* parts[4] = {model, ident.headSwap, ident.acc[0], ident.acc[1]};
                         LARGE_INTEGER f, t0, t1;
                         QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
                         double ms = 0.0;
                         int pending = 0;
-                        for (int guard = 0; guard < 64; ++guard) {
+                        for (int guard = 0; guard < (overdue ? 512 : 64); ++guard) {
                             pending = 0;
                             bool madeOne = false;
                             for (const Model* m : parts) {
@@ -13571,13 +13598,15 @@ void LiveGeometry::DrawPedFigures(IDirect3DDevice9* device) {
                         s_figReady.insert(figKey);
                         if (waited) {
                             static int heldLogs = 0;
-                            if (heldLogs++ < 40) Log("figures: %s held %d frame(s) before its first draw", model->name.c_str(), waited);
+                            if (heldLogs++ < 60) Log("figures: %s held %d frame(s), %llu ms in the picture, before its first draw%s", model->name.c_str(), waited,
+                                                     static_cast<unsigned long long>(firstHeld ? nowTick - firstHeld : 0), overdue ? " (held to the cap: the rest made at once)" : "");
                         }
                         s_figWait.erase(figKey);
+                        s_figFirstHeld.erase(figKey);
                     } else {
                         ++waited;
                         figureHeld = figInPicture;
-                        if (s_figWait.size() > 1024) s_figWait.clear();
+                        if (s_figWait.size() > 1024) { s_figWait.clear(); s_figFirstHeld.clear(); }
                     }
                 }
             }

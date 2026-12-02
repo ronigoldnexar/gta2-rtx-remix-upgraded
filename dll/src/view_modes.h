@@ -99,6 +99,9 @@ struct ViewModeSettings {
     // respawn, the level-start cut). Remix takes a frame whose camera moved more than rtx.uniqueObjectDistance (1 tile in
     // our rtx.conf) for a camera cut and re-creates its radiance cache on each one. [camera] remix_cut_guard; 0 = off.
     float remixCutGuard = 0.9f;
+    // QA5090-TDR-3: a classic start pose more than this many tiles across from the player is moved over him before a
+    // move into a street view. [camera] classic_stale_snap; 0 = never.
+    float classicStaleSnap = 10.0f;
     // FIX-CAMERA-18: in a vehicle a pivot inside a tunnel's roof goes down under it, not up through it. [camera] tunnel_pivot.
     bool tunnelPivot = true;
     // FIX-CAMERA-19: on a train the chase lens rides the line behind the carriage. [camera] train_trail.

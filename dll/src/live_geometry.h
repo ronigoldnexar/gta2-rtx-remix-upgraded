@@ -192,6 +192,8 @@ void SetPedFigures(bool on);
 bool PedFigures();
 // ... and imported models in place of both. See model_store.h.
 void SetGroundModels(bool on);
+// VREG-MAILBOX: the facade kit's depth at street level (0: no kit); props against a building keep clear of it.
+void SetWallPropClearance(float depth);
 bool GroundModels();
 
 // How high above the ground a pedestrian is held while he climbs into or out of a car, as a

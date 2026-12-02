@@ -2366,3 +2366,25 @@ Tokyo against ~11 ms on the 5090, so Tokyo's held counts (up to 13 frames) are a
   the 5090);
 - no person missing for long: in the crowded run, look at a street corner where people walk into view; they should
   fade in as before (the fade starts a few frames later), never pop or stay missing.
+
+### Holds capped at 150 ms; the vreg "missing after a warp" is older (QA5090-HITCH5, same day)
+
+The vreg re-seed of 849f8a79 found the pavement people of `cityinfo_chase` / `cityinfo_street` and the taxi of
+`restart1_high` missing in all 5 captures where the 14 Nov goldens had them, and suspected the holds above.
+- **Not the holds.** The same build captured with the holds off (`GTA2DX9_FIRST_USE_HOLD=0`, new A/B switch:
+  out/vreg_h5_holdoff) and on (out/vreg_h5_holdon) gives the same cityinfo frames, no pavement people in either; and
+  5376810e, before any of the QA5090-HITCH3/4 commits (`vreg.sh check 5376810e`, out/vreg_5376810e_1201_154006),
+  has no pavement people there either. The restart1_high car is traffic: one capture of the same build has a car on
+  that road and the next has none (5376810e: a red van). In those captures only 2 people were ever held, 1 frame each.
+  The cityinfo pavement crowd left between 4b7bd2ff (14 Nov) and 5376810e; that is for a bisect, not this change.
+- **The hold is capped anyway.** A car or a person in the picture is held at most `kModelHoldMaxMs` (150 ms); past
+  that what is still missing is made at once in that frame (budget ignored, files read here). A tint bake the
+  bake cache refuses (all 256 in use) no longer keeps a person waiting (the draw falls back as before).
+- Tokyo, walk warp loop, bakes forced on (the slowest case: a bake there is 18-57 ms): people held median 34 ms,
+  p90 173 ms, max 230 ms (60 held, 13 at the cap); cars 26-181 ms. Before the cap (pedbk_fix4): median 68, max
+  476 ms, cars up to 534 ms. Plain renderer: 2 people held (2 frames), cars 25 and 172 ms.
+- Log lines now carry the time: `figures: <model> held N frame(s), M ms in the picture ...`,
+  `car bodies: <model> made ready over N frame(s), M ms ...`, "(held to the cap: the rest made at once)".
+
+5090 recipe addition: `grep -E "held .* ms in the picture|made ready over"`: every M under ~200 ms; a few "held to
+the cap" right after a warp are expected.

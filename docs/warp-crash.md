@@ -66,3 +66,33 @@ null by design while seated); the guard then allocates at 0,0,0 and a later deat
 corpse rules). Not reached without the test knob killing a boarding ped; not fixed here.
 The glass gate (`CarGlassSplitPending`, item 2 of the r80 list) cannot run in the plain renderer: 5090 verification pending
 (look for `cg.splithere` staying flat and no `render thread` split lines over 8 ms).
+
+## Second crash: `gta2.exe+0x3ED37 reading 0x64` (player killed while boarding)
+
+Same root cause, a second way in. `FUN_0043ECC0` stores to `[ped+0x15C]+0x64` (the weapon inventory); the corpse removal
+(`FUN_0043E650`, then `FUN_004354C0`) frees the inventory as well as the physics object, so a player removed during his wasted
+countdown and then respawned has `weapons 00000000` and faults there. It was seen after the respawn guard had allocated
+physics for the removed ped (at 0,0,0: the ped's position fields were already reset), so the guard can only turn the `0x35FDF`
+fault into this one; it cannot restore a removed ped. Not a guard regression (guard off: the `0x35FDF` fault as before).
+
+Why the first clamp missed it: the clamp ran once per frame, after the death. A boarding player has a state timer that keeps
+counting while he is stuck at the door (398 at death in wf_j), so the very next ped update (`+0x20E > 200`) removed him before
+the per-frame hold ran. Now the player's ped is brought down to 120 at the death handler's entry
+(`ExeGuardsOnPedDeath`, called from the gibs.cpp hook that every death passes through), before the next tick.
+A narrow guard at `0x43ED37` skips the store when the inventory is null (defence in depth).
+
+Reachability without the knob: the knob calls the game's own death handler `FUN_004411B0` with cause 1 (car hit), the function
+gunfire, car hits and explosions all end in, so any death of a boarding player with a long state timer follows this path. I did
+NOT test a real gunfire or vehicle hit (no scripted way to place one during the entry animation here); a long timer needs a
+stuck or slow boarding, or idling at the door, so it is rarer than the warp case.
+
+`GTA2DX9_TEST_DEATH_ON_BOARDING=1` kills the player whenever his ped is in state 3.
+
+| run | clamp | guards | deaths | result |
+|---|---|---|---|---|
+| wf_j | per frame, +0x28 gated | respawn guard off/on | 4 each | `0x35FDF` (off) / removal and `0x3ED37` (on) at the 4th death, timer 398 |
+| wf_n | off | off | 4 | `0x35FDF reading 0x80` |
+| wf_m | off | on | 5 | `0x348F4 reading 0xC` (removed ped, weapons freed) |
+| wf_l | per frame | on | 4 | `0x34900 reading 0x68`: removal at timer 399 before the hold ran |
+| wf_o | at the death handler | on | 60 boarding deaths | 0 removals, 0 faults |
+| wf_p | at the death handler | on | 60 warp deaths | 0 removals, 0 faults |

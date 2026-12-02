@@ -253,6 +253,7 @@ void LoadConfig() {
         vm.chasePedFade = GetPrivateProfileIntA("camera", "chase_ped_fade", 1, ini) != 0;   // FIX-CAMERA-18
         vm.pedPresenceFade = GetPrivateProfileIntA("camera", "ped_presence_fade", 1, ini) != 0;   // FIX-PED-POP
         vm.levelStartCut = GetPrivateProfileIntA("camera", "level_start_cut", 1, ini) != 0;   // FIX-CAMERA-18
+        vm.classicStaleSnap = static_cast<float>(IniIntRange("camera", "classic_stale_snap", 10, 0, 1000, ini));   // QA5090-TDR-3
         {   // QA5090-TDR-2: [camera] remix_cut_guard (tiles a frame; 0 = off)
             char b[32] = {};
             GetPrivateProfileStringA("camera", "remix_cut_guard", "0.9", b, sizeof b, ini);

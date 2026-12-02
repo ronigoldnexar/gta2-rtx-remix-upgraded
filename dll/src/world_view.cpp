@@ -1751,6 +1751,7 @@ bool WorldView::EnsureWorldLoaded() {
         MemStatsLog("level load: wet variants", 1);
     }
     eyecol::SetWallClearance(0.0f);
+    SetWallPropClearance(0.0f);
     if (!kitStreamFile_.empty()) {
         const bool ok = renderer_.LoadKitStream(kitStreamFile_, style);
         const gta2::KitStreamStats ks = renderer_.KitStreamStatus();
@@ -1759,6 +1760,7 @@ bool WorldView::EnsureWorldLoaded() {
         MemStatsLog("level load: facade kit stream loaded", 1);
         // the street cameras keep clear of the kit too (it stands up to 0.25 out of the walls the collision knows)
         eyecol::SetWallClearance(ok ? 0.13f : 0.0f);
+        SetWallPropClearance(ok ? 0.20f : 0.0f);   // and the props set against a wall (plinth 0.185, piers 0.195)
     }
     if (game::ViewRotation() != 0xFF) {
         Log("WARNING: view rotation is %u, not the 0xFF the tile orientation assumes",
@@ -3037,6 +3039,43 @@ static bool LevelStartCutOn() {
 
 void WorldView::ApplyTransition(float dt, ViewMode mode) {
     const ViewModeSettings& vm = ViewModes();
+    // QA5090-TDR-3: the classic camera is the game's, and after a jump of the player the game left it over the old spot
+    // for seconds (a devtools warp: cam bounds 161..172,179..188 with him at 83,132 in r110 br8h_06), so the next V moved
+    // from there and Remix cut on that move instead of on the jump. After a jump of his, in the classic view (and a move into it), a camera more than
+    // [camera] classic_stale_snap tiles (10) across from him is put over him (height and look kept): the one cut is the
+    // jump's own frame (a meant cut, QA5090-TDR-2/3), and the classic camera and a later V start where he is. The game's
+    // own camera catches up by itself. classic_stale_snap=0 / GTA2DX9_CLASSIC_STALE_SNAP=0: as before.
+    if (locatedValid_) {
+        static float snapTiles = -1.0f;
+        if (snapTiles < 0.0f) {
+            char b[16] = {};
+            snapTiles = GetEnvironmentVariableA("GTA2DX9_CLASSIC_STALE_SNAP", b, sizeof b) ? static_cast<float>(atof(b)) : ViewModes().classicStaleSnap;
+            if (snapTiles < 0.0f) snapTiles = 0.0f;
+        }
+        static bool stale = false, haveP = false;
+        static float px = 0.0f, pz = 0.0f;
+        static long snaps = 0;
+        // a jump of his (> 3 tiles in a frame), in any view: the classic camera leading a fast car is the game's own
+        const bool jumped = haveP && std::hypot(locatedX_ - px, locatedZ_ - pz) > 3.0f;
+        haveP = true; px = locatedX_; pz = locatedZ_;
+        if (snapTiles > 0.0f && jumped) stale = true;
+        if (mode == ViewMode::Classic && stale) {   // camera_ is the game's classic camera here (also the target of a move into it)
+            gta2::Vec3 c = camera_.Position();
+            const float ox = locatedX_ - c.x, oz = locatedZ_ - c.z;
+            if (ox * ox + oz * oz > snapTiles * snapTiles) {
+                if (++snaps <= 300 || (snaps % 1000) == 0)
+                    if (jumped || snaps == 1 || (snaps % 30) == 1)
+                        Log("view: the game's classic camera is %.1f tiles from him (left behind by a jump): shown over him until it follows",
+                            std::sqrt(ox * ox + oz * oz));
+                c.x += ox;
+                c.z += oz;
+                camera_.SetPosition(c);
+            } else {
+                stale = false;
+                Log("view: the game's classic camera has caught him up");
+            }
+        }
+    }
     CameraPose target;
     target.position = camera_.Position();
     target.yaw = camera_.Yaw();
@@ -3092,6 +3131,27 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
             transitionPlayerX0_ = locatedX_; transitionPlayerZ0_ = locatedZ_;
             transitionTarget0_ = target.position;
             transitionTargetYaw0_ = target.yaw;
+            // QA5090-TDR-3 (r110 br8h_06): after a warp seen in the classic view the game's camera stayed over the old
+            // spot (~90 tiles away) for seconds, so the next V moved from there, faster than the Remix cut guard allows,
+            // and the guard let one camera cut through (the cut that lost the GPU). A classic start pose more than
+            // [camera] classic_stale_snap tiles (10) across from him is taken as stale and moved over him (its height
+            // and look kept): the move starts above him. GTA2DX9_CLASSIC_STALE_SNAP=0 or classic_stale_snap=0: as before.
+            if (transitionFromClassic_ && locatedValid_) {
+                static float snapTiles = -1.0f;
+                if (snapTiles < 0.0f) {
+                    char b[16] = {};
+                    snapTiles = GetEnvironmentVariableA("GTA2DX9_CLASSIC_STALE_SNAP", b, sizeof b) ? static_cast<float>(atof(b))
+                                                                                                    : ViewModes().classicStaleSnap;
+                    if (snapTiles < 0.0f) snapTiles = 0.0f;
+                }
+                const float ox = locatedX_ - transitionFrom_.position.x, oz = locatedZ_ - transitionFrom_.position.z;
+                const float off = std::sqrt(ox * ox + oz * oz);
+                if (snapTiles > 0.0f && off > snapTiles) {
+                    Log("view: the classic camera is %.1f tiles from him (stale after a jump): the move starts over him", off);
+                    transitionFrom_.position.x += ox;
+                    transitionFrom_.position.z += oz;
+                }
+            }
             // FIX-CAMERA-5 (feel23): between the two street views (third <-> first) the move is
             // short (the classic -> third move is the reference for how a switch should feel); a
             // 1.4 s glide from the chase eye into the cab at speed left the player with neither view.
@@ -3615,6 +3675,21 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
             propMin = carMin = pedMin = 9.0f; insideFrames = 0;
         }
     }
+    // QA5090-TDR-3 repro (test only): GTA2DX9_REMIX_CUT_STORM=P puts the street-view lens 6 tiles aside for one frame every
+    // P frames (P=1: every other frame), each move a meant jump, so Remix cuts at that pace (a cut a frame at P=1). The
+    // runtime's per-cut micromap swap is then exercised hundreds of times a minute instead of a few times an hour.
+    {
+        static const int stormP = [] { char b[16] = {}; return GetEnvironmentVariableA("GTA2DX9_REMIX_CUT_STORM", b, sizeof b) ? atoi(b) : 0; }();
+        static long stormJumps = 0;
+        if (stormP > 0 && mode != ViewMode::Classic && transitionT_ >= 1.0f && (frameCount_ % (stormP + 1)) == 0) {
+            gta2::Vec3 p = camera_.Position();
+            p.x += 6.0f;
+            camera_.SetPosition(p);
+            shown.position = p;
+            g_cutMeantFrame = frameCount_;
+            if ((++stormJumps % 500) == 1) Log("view: Remix cut storm: %ld jumps (every %d frames)", stormJumps, stormP + 1);
+        }
+    }
     // QA5090-TDR-2 (5090 r50 soak: the GPU lost 0.35 s into a V from classic to third person on foot, 139th switch;
     // nvlddmkm 13 'SM Warp Exception: MMU Fault' on every SM, as on 14 Nov). Remix takes any frame whose camera moved
     // more than rtx.uniqueObjectDistance (1 tile in our rtx.conf) for a camera cut, and on each one it re-creates the
@@ -3642,7 +3717,46 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
         const float guard = !renderer_.IsRemixDevice() && guardPlain > 0.0f ? guardPlain : guardFrac * (std::min)(distNow, 1000.0f);
         bool meant = frameCount_ - g_cutMeantFrame <= 1;
         if (locatedValid_ && havePlayerG && std::hypot(locatedX_ - prevPX, locatedZ_ - prevPZ) > 3.0f) meant = true;
-        if (guard > 0.0f && haveG && prevFrameG + 1 == frameCount_ && !meant) {
+        // QA5090-TDR-3 (8 h soak r110 br8h_06: device lost 0.5 s after the Remix camera cut of a warp; NRC no longer re-made):
+        // on a camera cut the runtime (SceneManager::prepareSceneData) replaces its OpacityMicromapManager, freeing the old
+        // micromaps, without the BLAS invalidation its own 'OMM disabled' path does; BLASes kept across the cut still point at
+        // the freed micromaps and the next traces fault (nvlddmkm 13 MMU Fault, the same warp PC every time). [camera]
+        // remix_omm=2: the cut waits remix_cut_hold_frames frames on the last pose with the micromaps switched off (the
+        // runtime's clean path) and they come back remix_omm_back_frames frames after it. remix_omm=0 has them off for
+        // good, 1 is the runtime's own (remix_api.cpp).
+        static bool pendingCut = false, ommOff = false;
+        static int holdLeft = 0, ommBackAt = -1;
+        static float prevYawG = 0.0f, prevPitchG = 0.0f, prevRollG = 0.0f, prevFovG = 0.0f;
+        static long safeCuts = 0;
+        const bool cutSafe = guardFrac > 0.0f && renderer_.IsRemixDevice() && RemixOmmMode() == 2 && RemixApiAvailable();
+        const bool consecutive = haveG && prevFrameG + 1 == frameCount_;
+        const auto holdPose = [&]() {
+            camera_.SetPosition(prevG);
+            camera_.SetOrientation(prevYawG, prevPitchG);
+            camera_.SetRoll(prevRollG);
+            camera_.SetFovY(prevFovG);
+            shown.position = prevG;
+            shown.yaw = prevYawG;
+            shown.pitch = prevPitchG;
+            shown.roll = prevRollG;
+            shown.fov = prevFovG;
+        };
+        bool cutHere = false;
+        if (pendingCut) {
+            if (consecutive && holdLeft > 0) {
+                --holdLeft;
+                holdPose();
+            } else {
+                pendingCut = false;
+                cutHere = true;
+                ++safeCuts;
+                Log("view: Remix cut with the opacity micromaps off (%ld so far)", safeCuts);
+            }
+        } else if (guard > 0.0f && consecutive && meant && cutSafe) {
+            const gta2::Vec3 d = camera_.Position() - prevG;
+            if (d.x * d.x + d.y * d.y + d.z * d.z > guard * guard) cutHere = true;   // a meant jump: held below
+        }
+        if (guard > 0.0f && consecutive && !meant && !pendingCut && !cutHere) {
             gta2::Vec3 p = camera_.Position();
             const gta2::Vec3 d = p - prevG;
             const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
@@ -3651,6 +3765,7 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
                 if (len > (std::max)(40.0f, guard * 4.0f) || lagFor > 3.0f) {
                     ++letGo;
                     lagFor = 0.0f;
+                    cutHere = true;
                     Log("view: Remix cut guard: the lens is %.1f tiles from its pose (%s, t=%.2f): one cut (%ld so far)", len,
                         ViewModeName(mode), transitionT_, letGo);
                 } else {
@@ -3677,8 +3792,27 @@ void WorldView::ApplyTransition(float dt, ViewMode mode) {
         } else {
             lagFor = 0.0f;
         }
+        // QA5090-TDR-3: a cut about to happen (a meant jump or the guard's one cut) is first held on the last pose while the
+        // micromaps go off; the frame the hold ends is the cut (pendingCut above).
+        if (cutHere && cutSafe && !ommOff && !pendingCut && consecutive) {
+            if (RemixSetOmm(false)) {
+                ommOff = true;
+                pendingCut = true;
+                holdLeft = RemixCutHoldFrames() - 1;
+                holdPose();
+                cutHere = false;
+            }
+        }
+        if (cutHere && ommOff) ommBackAt = frameCount_ + RemixOmmBackFrames();
+        if (ommOff && !pendingCut && ommBackAt >= 0 && frameCount_ >= ommBackAt) {
+            if (RemixSetOmm(true)) { ommOff = false; ommBackAt = -1; }
+        }
         haveG = true;
         prevG = camera_.Position();
+        prevYawG = camera_.Yaw();
+        prevPitchG = camera_.Pitch();
+        prevRollG = camera_.Roll();
+        prevFovG = camera_.FovY();
         prevFrameG = frameCount_;
         havePlayerG = locatedValid_;
         prevPX = locatedX_;
@@ -3987,6 +4121,11 @@ void WorldView::DrawSkyAndShading() {
         colours.fog = gta2::Vec3{colours.fog.x * mix(fs.x), colours.fog.y * mix(fs.y), colours.fog.z * mix(fs.z)};
         colours.horizon = gta2::Vec3{colours.horizon.x * mix(fs.x), colours.horizon.y * mix(fs.y), colours.horizon.z * mix(fs.z)};
         colours.ambient = gta2::Vec3{colours.ambient.x * mix(as.x), colours.ambient.y * mix(as.y), colours.ambient.z * mix(as.z)};
+        // VREG-HAZE: the grade may not push a channel past 1 (the corporate row's fog blue x1.1 over the noon
+        // haze's 0.93): the fog and the horizon it meets stay colours, for every consumer (sky dome, water, post).
+        auto sat = [](gta2::Vec3 c) { return gta2::Vec3{(std::min)(1.0f, c.x), (std::min)(1.0f, c.y), (std::min)(1.0f, c.z)}; };
+        colours.fog = sat(colours.fog);
+        colours.horizon = sat(colours.horizon);
     }
 
     gta2::WorldShading shading;
