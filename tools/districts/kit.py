@@ -673,7 +673,11 @@ class Builder:
             for p0, p1 in spans:
                 if p0 <= 1e-3 and el > 0: p0 = -0.195
                 if p1 >= 1 - 1e-3 and er > 0: p1 = 1.195
-                art_box(self.mesh, wl, p0, p1, level, level + 1.0, SKIN, 0.195, "lrf")
+                # a street level's piers rise from the plinth (rusticated 0.305, plain 0.12), not through it: through it
+                # the pier showed 3-5 texel columns of the tile's edge over the plinth, a smooth strip beside the rough
+                # courses (5090 QA r131, c021 corner)
+                yb = level + (0.305 if st.get("plinth") == "rusticated" else 0.12) if (level == f["lo"] and level <= street) else level
+                art_box(self.mesh, wl, p0, p1, yb, level + 1.0, SKIN, 0.195, "lrf")
                 stats["piers"] += 1
         # a string course at the floor line where the art has a band over the windows
         if st.get("courses") and wins and (x, y, side, level + 1) in walls:

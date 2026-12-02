@@ -709,3 +709,26 @@ vreg: yakuza1_chase now shows the courtyard like the no-kit frame; the other 29 
 spawn_classic 0 tiles (spawn_first: the passer-by, as before).
 cityinfo_high's grey block is the kit's rooftop plant room (`roof_units`, concrete, 0.55 high, since round 2), not a piece
 without art: the concrete material is textured but low contrast from 8 blocks. It now carries a louvre and a service door.
+
+## 18. QA r131 / r132: c027 and the c021 corner (2 Dec)
+5090 release QA with the patched layer (644 kit tiles without parallax) still showed c027 at night with relief panels and
+seams, and c021 with one corner strip.
+- **Correction to section 16's check:** the RTX 6000 rig script (`/gta2/gamerun/run_game_remix_trailer_nv.sh`) predated the
+  kit and never copied `gta2dx9_districts`, so the 6000 runs of 1 Dec drew the game's own walls, not the kit (log: "facade
+  kit ... wil.kit NOT loaded", no stream line). What they showed (parallax on / off) was the engine walls' parallax. Re-run
+  with a copy of the script that copies the kit (`run_game_remix_trailer_nv_kd.sh`, the stage's kit loaded, "facade kit
+  stream ... wil.kit2 loaded"): at the r131 pose (scene_xy 251.5,213.5, 22:00, first person) the shipped layer gives ragged,
+  melted relief on the kit's near wall and the patched layer a clean flat face; kit off (`facade_kit=0`, same layer) the wall is
+  a plain flat panel. So the patch does act on the kit, and what remains at c027 is the kit's geometry plus the art:
+  window reveals 0.15 deep, sills and hoods (tile art, density 1.0, `smear.py` 0), and below the sign band tile 54 at one
+  tile a level: windows over a frieze with a cartouche and pilasters (HD normal map with deep relief on the cartouche
+  and brackets). The plain renderer at the same spot shows the same shapes flat. No UV mode is left: the smaller and
+  larger singular values of every tile-art triangle are within 0.45 .. 5 of the front's, and the seams are cell
+  boundaries between different tiles (54 / 52 / 33) with a reveal in shadow.
+- **c021 corner strip:** a pier is the art's own pilaster, 4.7 texels (0.074 block) wide at the tile edge, at the front's
+  density, running level to level. Through the plinth it showed 3-5 edge columns of the plinth rows: a smooth vertical
+  gradient beside the rusticated courses (the strip). A street level's piers now start on top of the plinth (0.305
+  rusticated, 0.12 plain) so the courses run past the corner. Only the pier groups change (area -4..-9 % in the groups
+  that carry them, same triangle count); wil/ste/bil `smear.py` 0; vreg 31 PASS against the previous kit (the
+  shots' poses do not include a corner pier). Plain renderer c021: `out/r131_c021_old` / `r131_c021_new`.
+- Not verified under Remix at c021's exact pose: the 6000 scenario's heading after the scene key differs from the 5090's.
