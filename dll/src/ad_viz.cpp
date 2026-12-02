@@ -283,13 +283,14 @@ Pose PoseAt(double t) {
 
 // ---- Auto Drive state ---------------------------------------------------------------------
 
-enum class AdState { Off = 0, Driving, Arrived, Braking, Stuck };
+enum class AdState { Off = 0, Driving, Arrived, Braking, Stuck, HandBack };
 const char* AdStateName(AdState s) {
     switch (s) {
         case AdState::Driving: return "DRIVING";
         case AdState::Arrived: return "ARRIVED";
         case AdState::Braking: return "BRAKING";
         case AdState::Stuck: return "STUCK";
+        case AdState::HandBack: return "TAKE THE WHEEL";
         default: return "OFF";
     }
 }
@@ -513,6 +514,7 @@ void ReadInputs() {
             case AutoDriveMode::Arrived: ad.state = AdState::Arrived; break;
             case AutoDriveMode::BadasBrake: ad.state = AdState::Braking; break;
             case AutoDriveMode::Stuck: ad.state = AdState::Stuck; break;
+            case AutoDriveMode::HandedBack: ad.state = AdState::HandBack; break;   // the core gave up: its reason in hold
             default: ad.state = AdState::Off; break;
         }
         if (ad.state != AdState::Off) {
@@ -525,7 +527,7 @@ void ReadInputs() {
             ad.maxMps = st.cruiseMps;
             ad.hold = st.hold ? st.hold : "";
             const float v = (std::max)(std::fabs(st.speedMps), 0.5f * st.cruiseMps);
-            if (v > 0.5f && ad.state != AdState::Arrived) ad.etaSeconds = st.distanceM / v;
+            if (v > 0.5f && ad.state != AdState::Arrived && ad.state != AdState::HandBack) ad.etaSeconds = st.distanceM / v;
             std::vector<float> xs, ys, zs;
             if (AutoDriveRoute(&xs, &ys, &zs)) {
                 for (size_t i = 0; i < xs.size() && i < ys.size(); ++i) {
@@ -2060,6 +2062,7 @@ void AdVizDrawHud(IDirect3DDevice9* device, int width, int height) {
             char rt[48];
             const float km = g_ad.remainingBlocks >= 0.0f ? g_ad.remainingBlocks * kCityMapMetresPerBlock / 1000.0f : 0.0f;
             if (g_ad.state == AdState::Arrived) snprintf(rt, sizeof rt, "Arrived");
+            else if (g_ad.state == AdState::HandBack) snprintf(rt, sizeof rt, "%s", g_ad.hold && g_ad.hold[0] ? g_ad.hold : "Take the wheel");
             else snprintf(rt, sizeof rt, "%d min   %.1f km", eta >= 0 ? static_cast<int>(std::ceil(eta / 60.0f)) : 0, km);
             Txt(dl, g_f.label, g_f.labelPx, pr, cy0 + 17 * u, rt, U8(kWhite), 2);
             std::string dest = g_ad.haveDest ? DistrictName(g_ad.destX, g_ad.destZ) : std::string();

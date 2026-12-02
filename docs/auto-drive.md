@@ -72,25 +72,48 @@ and does nothing.
     x,y: alert (risk 0.81) and a car 5.2 m ahead in the path, inside the stopping distance, at 9.4 m/s (seq n)`).
   With no fresh output for 0.5 s the state says BADAS offline and the rules drive alone.
   `[devtools] auto_drive_badas_sim=<s>` stands in an alert for tests (the policy still asks the rules).
-- **People in the lane**: a person within 0.62 blocks of the line ahead (or walking into it within 0.8 s)
-  stops the car 0.5 blocks short. One who stays there is crept past at walking pace after 8 s; if the car
-  is hurt while it holds for a person (a gang shooting at it), people are ignored for 4 s and it drives on.
+- **People in the lane**: a person within 0.62 blocks of the line ahead (or walking into it within 0.8 s), or
+  inside the space the car sweeps (below), stops the car 0.6 blocks short, always: no creeping past. Hurt while
+  it holds for a person (a gang shooting at it), it hands the car back (below).
+- **Clearance (QA r131/r132, no contact caused by Auto Drive)**: besides the lane ahead, the car's own box
+  (1.16 x 0.6 blocks), driven over its stopping distance plus 0.6 block on the arc the wheel is about to hold
+  (GTA2's full lock turns about a 1.5-block radius) and straight on, must stay clear of other cars' boxes
+  (1.36 x 0.64 by their heading, 0.15 margin) and people; anything it would touch stops the car (`hold 'too
+  close'`). A car already touching him counts only if the move comes closer. Manoeuvring (turning round,
+  backing, a hard lock, off the line at a walk) a car or person whose centre an arc pose comes within 1.3 (0.9)
+  blocks of, closer than now, counts too, and the leading corners must stay over road or pavement on his level
+  (`hold 'wall'`; then another lock or straight if that one is clear). A moving car is also checked where it
+  will be in 0.5 and 1 s; merging (off the lane line or manoeuvring), a car coming up from behind on the side
+  he moves to is checked where it will be in 0.5-1.5 s (`hold 'giving way to a car'`). Turning round is done at a walk (0.9 blocks/s, `hold 'turning round'`). In close
+  quarters (slow or turning hard, a standing car within 1.7 blocks beside or ahead) it moves at a walk (0.8
+  blocks/s). Cars ahead in the lane are kept 1.35 blocks centre to centre plus `0.5 + 0.3 v`.
 - **Recovery**: wanting to move (target over 0.3 blocks/s, no BADAS brake) and not 0.4 blocks further in
-  3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there. The same when
-  it is held by a car that does not move: 6 s if that car stands across his way (two cars waiting for each
-  other at a corner), 25 s if it stands in his lane. Backing up is refused with a car or a person within
-  2.2 blocks behind: a start facing away then turns forward at full lock instead, and a car boxed in front
-  and behind nudges forward at walking pace for 2.5 s through the car ahead (the game's physics push it;
-  people still stop him), the way a player gets out of a GTA2 jam.
+  3 s: back up 1.3 s with the wheel turned away from the route, then a new route from there; also when held 6
+  s by a car standing across his way (two cars waiting for each other at a corner). Held 25 s by a car in his
+  lane that never moves: that stretch is marked blocked and a new route goes round it at once. **Backing up**
+  (here and in a three-point turn) happens only when the car's box backed `1.4 + 0.6 |v|` blocks on the arc of
+  the wheel it holds (the rear swings) touches no car or person (0.3 margin) and its trailing corners stay over
+  road or pavement on his level (no wall); it is held to a walk (0.9-1.3 blocks/s). Refused, the car turns
+  forward instead.
+  (r131: the old check, 2.2 blocks straight behind and 0.9 across from the centre, missed a car 1.1 blocks
+  behind on the side the rear swings to: hit #1 on 6 of 10 legs from 241,211.)
+- **Handing back** (mode `handed-back`, the HUD's TAKE THE WHEEL with the reason, 6 s): three recoveries within
+  4 blocks of each other (`boxed in`), held in front at a standstill 20 s while backing up is refused (`boxed
+  in`), no 3 blocks of progress in 60 s outside red lights and give-ways (`no progress`), or hurt while holding
+  for a person (`under attack`). The car is left standing, the keys go back to the player. (r131 night leg 4:
+  12 recoveries, 3 hits and a burnt van before.)
 - **Blocked lanes**: held 25 s by a car in his lane that never moves, or stuck twice at the same spot, the
   route's own lane cells there are marked blocked for 3 minutes and the search passes round them (the
   backward Dijkstra skips them: `citymap::Level::CostTo(..., avoid)`): a lane change onto a parallel lane
   running the same way where there is one, else another way round. With no way round, the route goes through
   after all. `[devtools] auto_drive_block_ahead=<blocks>` marks the lane that far ahead, for tests.
 - **U-turns**: a destination behind him is first tried round the block (a start a few blocks ahead that leads
-  there for under 60 blocks more); else a three-point turn: back up with the wheel the other way until the
-  nose is within 65 degrees of the route (0.4-1.8 s, only with nothing within 2.2 blocks behind), then
+  there for under 150 blocks more: turning round across traffic is the riskier way); else a three-point turn: back up (with the wheel the other way, else
+  straight, else the other lock: the first that backs clear) until the
+  nose is within 65 degrees of the route (0.4-1.8 s, only with the space behind clear, above), then
   forward at full lock.
+- **Hits** in the log say whether he was moving (`moving: ours`), struck while standing, or shot (`gunfire`: a
+  bullet adds 800 to the damage word); the summary counts all and those while moving.
 - **Off**: J, any arrow, leaving the car, another car, a WASTED/BUSTED beat, or arriving (within 1.2
   blocks of the route's end, under 0.6 blocks/s: `arrived`, shown 5 s).
 - **Keys**: while on, the game's Up/Down/Left/Right and Space are the auto-driver's through the

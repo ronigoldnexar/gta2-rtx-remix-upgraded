@@ -29,6 +29,8 @@ enum class AutoDriveMode : int {
     Arrived,       // stopped at the destination (shown a few seconds, then Off)
     BadasBrake,    // full brake: the BADAS alert and the rules' own obstacle check agree (above 2 m/s)
     Stuck,         // no progress for 3 s: backing up, then a new route
+    HandedBack,    // gave up (boxed in, no progress, under attack): stopped and handed back to the player; the reason
+                   // is in AutoDriveState::hold; shown a few seconds, then Off
 };
 
 struct AutoDriveState {
