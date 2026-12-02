@@ -491,6 +491,7 @@ bool BuildRoute(const Level& L, float px, float py, float pz, float heading, con
     r.valid = true;
     int lights = 0;
     for (const Gate& g : r.gates) lights += g.light;
+    Log("autodrive: goal lane %.1f,%.1f", L.Nodes()[r.goal].x + 0.5f, L.Nodes()[r.goal].y + 0.5f);
     Log("autodrive: route (%s) from %.1f,%.1f,%.1f: %zu nodes, %.1f blocks, %zu corners, %zu junctions (%d with lights)", why, px, py, pz,
         path.size(), r.length, r.corners.size(), r.gates.size(), lights);
     std::string pts;
@@ -564,6 +565,10 @@ struct Drive {
     int forceSteer = 0;
     double forceSteerUntil = 0;
     bool manoeuvre = false;
+    int laneGoal = -1;
+    float laneGoalX = -1, laneGoalY = -1;
+    double mergeSince = -1, mergeLastAt = -10, exitSwitchAt = -100;
+    float exitSwitchX = -99, exitSwitchY = -99;
     char closeWhat[128] = {};
     float passX = 0, passY = 0;
     double passUntil = 0;          // turning round, backing, a hard lock or off the line at a walk
@@ -698,11 +703,60 @@ void Disengage(const char* why) {
     Release();
 }
 
+// The destination on a lane (QA r131: arrivals in a yard, a bay or a raised forecourt left the next start boxed in):
+// the road cells near the asked point that carry lane arrows on one axis only (not a junction, not a car park), in
+// the main network; of the nearest few, one per direction of travel, the one his route reaches cheapest (so the
+// side of the road he arrives on needs no turn round where either side would do). Falls back to the plain snap.
+int SnapLane(const Level& L, float dx, float dy, float px, float py, float pz, float heading) {
+    struct Cand { int node; float d; };
+    std::vector<Cand> cands;
+    for (int R = 2; R <= 16 && cands.size() < 2; R *= 2) {
+        cands.clear();
+        for (int y = static_cast<int>(dy) - R; y <= static_cast<int>(dy) + R; ++y)
+            for (int x = static_cast<int>(dx) - R; x <= static_cast<int>(dx) + R; ++x) {
+                const int n = L.Snap(x + 0.5f, y + 0.5f, -1.0f, citymap::kCar, 0, true);
+                if (n < 0) continue;
+                const Node& nd = L.Nodes()[n];
+                if (nd.x != x || nd.y != y) continue;
+                const int a = nd.arrows & 15;
+                if (!a || ((a & 3) && (a & 12))) continue;   // no arrows (a yard, a car park) or a junction
+                cands.push_back({n, std::hypot(x + 0.5f - dx, y + 0.5f - dy)});
+            }
+    }
+    if (cands.empty()) return L.Snap(dx, dy, -1.0f, citymap::kCar, 40, true);
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
+    std::vector<Cand> pick;
+    for (const Cand& c : cands) {   // the nearest of each direction of travel, within 3 blocks of the nearest
+        if (c.d > cands[0].d + 3.0f || pick.size() >= 3) break;
+        const int a = L.Nodes()[c.node].arrows & 15;
+        bool dup = false;
+        for (const Cand& q : pick) dup |= (L.Nodes()[q.node].arrows & 15) == a;
+        if (!dup) pick.push_back(c);
+    }
+    int best = pick[0].node;
+    float bc = 1e30f;
+    std::vector<float> dist; std::vector<int> next;
+    for (const Cand& c : pick) {
+        L.CostTo(c.node, citymap::kCar, &dist, &next);
+        const int st = L.StartNode(px, py, pz, heading, citymap::kCar, dist);
+        if (st < 0) continue;
+        const float cost = dist[st] + 2.0f * c.d;
+        if (cost < bc) { bc = cost; best = c.node; }
+    }
+    const Node& b = L.Nodes()[best];
+    Log("autodrive: destination %.1f,%.1f on the lane at %d,%d (arrows %x, %zu candidates)", dx, dy, b.x, b.y, b.arrows & 15, pick.size());
+    return best;
+}
+
 bool PlanFromHere(const char* why) {
     const Level* L = CityMapLevel();
     if (!L) return false;
     Route& r = g_route;
-    const int goal = L->Snap(g_d.destX, g_d.destY, -1.0f, citymap::kCar, 40, true);
+    if (g_d.laneGoal < 0 || g_d.laneGoalX != g_d.destX || g_d.laneGoalY != g_d.destY) {
+        g_d.laneGoal = SnapLane(*L, g_d.destX, g_d.destY, g_d.x, g_d.y, g_d.z, g_d.heading);
+        g_d.laneGoalX = g_d.destX; g_d.laneGoalY = g_d.destY;
+    }
+    const int goal = g_d.laneGoal;
     if (goal < 0) { Log("autodrive: no road near the destination %.1f,%.1f", g_d.destX, g_d.destY); r.valid = false; return false; }
     static size_t lastBlocked = static_cast<size_t>(-1);
     std::vector<uint8_t> avoid;
@@ -1077,6 +1131,9 @@ float PlanSpeed(double now) {
                     Other f = o; f.x += o.vx * t; f.y += o.vy * t;
                     merge = ArcHits(f, (std::max)(ext, v * t + 0.6f), steerM, 0.15f);
                 }
+                // waited 3 s to merge: a car still 3 blocks or more off can brake for him (GTA2's traffic stops for an
+                // obstacle in its lane): only the near ones count
+                if (merge && d.mergeSince > 0 && now - d.mergeSince > 3.0 && std::hypot(rx, ry) > 3.0f) merge = false;
                 if (merge) {
                     limit(0.0f, "giving way to a car");
                     d.obstacle = true; if (!d.obstacleKind[0]) d.obstacleKind = "car";
@@ -1130,6 +1187,15 @@ float PlanSpeed(double now) {
             if (!d.obstacleKind[0]) d.obstacleKind = o.ped ? "person" : "car";
         }
     }
+    // the merge wait: since when; after 3 s he creeps out (0.3 blocks/s, showing intent) whenever nothing is in his way
+    // right now (the near-car and clearance checks above still hold him)
+    if (!strcmp(why, "giving way to a car")) {
+        if (d.mergeSince < 0) d.mergeSince = now;
+        d.mergeLastAt = now;
+    } else if (now - d.mergeLastAt > 1.5) {
+        d.mergeSince = -1;
+    }
+    if (d.mergeSince > 0 && now - d.mergeSince > 3.0 && strcmp(why, "giving way to a car") != 0 && vt > 0.6f) { vt = 0.6f; why = "creeping out"; }
     // turning round (facing well off the route): a walk, whatever the plan says
     if (std::fabs(d.lastAlpha) > 1.0f && vt > 0.9f) { vt = 0.9f; why = "turning round"; }
     // manoeuvring (a hard turn, off the lane line): the leading corners must stay over road or pavement (QA: a
@@ -1525,6 +1591,18 @@ void AutoDriveStep(bool worldLoaded) {
         g_d.anchorT = now;   // braking for BADAS is not being stuck
     }
     if (g_d.offSurfaceTurn) { HandBack("off the road, facing away: take the wheel"); return; }
+    // the yield timeout (QA r131 at 241,213): 20 s held at the same spot waiting to merge or for room: that way out is
+    // marked blocked and another exit or route is taken, once per spot, before any hand-back
+    {
+        const char* h = g_d.hold;
+        const bool waiting = !strcmp(h, "giving way to a car") || !strcmp(h, "too close") || !strcmp(h, "car beside") || !strcmp(h, "close quarters");
+        if (waiting && now - g_d.progressT > 20.0 && std::hypot(g_d.x - g_d.exitSwitchX, g_d.y - g_d.exitSwitchY) > 3.0f && CityMapLevel()) {
+            Log("autodrive: waited %.0f s to get out at %.1f,%.1f ('%s'): another exit", now - g_d.progressT, g_d.x, g_d.y, h);
+            BlockRoute(*CityMapLevel(), r.s + 0.3f, r.s + 3.0f, "yield timeout");
+            g_d.exitSwitchX = g_d.x; g_d.exitSwitchY = g_d.y;
+            PlanFromHere("another exit");
+        }
+    }
     // give-ups (QA r131): boxed in (held in front by a car or a person at a standstill while backing up was refused),
     // or no progress for a minute that is not a red light or a give-way
     {
