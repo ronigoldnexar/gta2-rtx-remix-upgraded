@@ -559,9 +559,11 @@ struct Drive {
     double progressT = 0, boxedSince = -1;
     int hitsOurs = 0;
     bool wallAhead = false;
+    double wallSince = -1;
     int forceSteer = 0;
     double forceSteerUntil = 0;
     bool manoeuvre = false;
+    char closeWhat[128] = {};
     float passX = 0, passY = 0;
     double passUntil = 0;          // turning round, backing, a hard lock or off the line at a walk
     float blockerS = 0;              // where along the route the car that holds him stands
@@ -898,6 +900,9 @@ const char* WallOnArc(float dist, int steer) {
     auto ground = [&](float x, float y) {
         return level(L->Snap(x, y, d.z, citymap::kCar, 0, false)) || level(L->Snap(x, y, d.z, citymap::kWalk, 0, false));
     };
+    // standing somewhere the map's surfaces do not describe (a raised yard, a ramp's edge: 154.5,93.4 in Downtown),
+    // the cells say nothing useful: no wall check (the car would stand held for good)
+    if (!ground(d.x, d.y)) return nullptr;
     float x = d.x, y = d.y, th = d.heading;
     const int n = (std::max)(1, static_cast<int>(std::ceil(std::fabs(dist) / 0.2f)));
     const float ds = dist / n, lead = dist > 0 ? kOwnHalfLen + 0.2f : -(kOwnHalfLen + 0.2f);   // (a cell test: a little ahead of the bumper)
@@ -949,6 +954,8 @@ float PlanSpeed(double now) {
     d.blockerCrossing = false; d.blockerSpeed = 9.0f;
     d.obstacle = false; d.obstacleGap = 99.0f; d.obstacleKind = "";
     const float stopDist = v * v / (2.0f * g_cfg.decel) + 1.0f;   // blocks: braking from here, and a block to spare
+    if (!d.wallAhead) d.wallSince = -1;
+    d.wallAhead = false;
     d.manoeuvre = now < d.reverseUntil || std::fabs(d.lastAlpha) > 0.6f || (r.off > 1.0f && v < 1.5f);
     for (const Other& o : g_others) {
         if (std::fabs(o.z - d.z) > 0.9f) continue;
@@ -1101,6 +1108,8 @@ float PlanSpeed(double now) {
             if (!hit) continue;
             if (!o.ped && 0.0f < vt) { d.blockerS = r.s + along; d.blockerSpeed = o.speed; d.blockerCrossing = std::fabs(o.hx * hy2 - o.hy * hx2) > 0.7f; }
             limit(0.0f, o.ped ? "pedestrian" : "too close");
+            snprintf(d.closeWhat, sizeof d.closeWhat, "%s at %.2f,%.2f along %.2f across %.2f heading %.2f,%.2f speed %.2f", o.ped ? "person" : "car",
+                     o.x, o.y, along, across, o.hx, o.hy, o.speed);
             d.obstacle = true;
             d.obstacleGap = (std::min)(d.obstacleGap, (std::max)(0.0f, along - kOwnHalfLen - (o.ped ? kPedHalf : kCarHalfLen)));
             if (!d.obstacleKind[0]) d.obstacleKind = o.ped ? "person" : "car";
@@ -1121,7 +1130,7 @@ float PlanSpeed(double now) {
             for (int c : {0, -steer, steer})
                 if (c != steer && !WallOnArc(dist + 0.3f, c) && !ArcBlocked(dist + 0.3f, c, 0.15f)) { alt = c; break; }
             if (alt != 2) { d.forceSteer = alt; d.forceSteerUntil = now + 0.8; if (vt > 0.8f) vt = 0.8f; why = "wall: other lock"; }
-            else { vt = 0.0f; why = "wall"; d.wallAhead = true; }
+            else { vt = 0.0f; why = "wall"; d.wallAhead = true; if (d.wallSince < 0) d.wallSince = now; }
         }
     }
     g_d.hold = why;   // logged once the frame's override is known (SetHold in AutoDriveUpdate)
@@ -1143,7 +1152,10 @@ unsigned Steer(float vt, double now, float dt, float* alphaOut) {
     d.lastAlpha = alpha;
     if (std::hypot(tx - d.x, ty - d.y) < 0.05f) return 0;
     // facing well away from the route (a start the wrong way round, a spin): back round towards it
-    if (std::fabs(alpha) > 1.9f && v < 2.0f && now > d.reverseUntil && now > d.forwardTurnUntil) {
+    // (or a wall ahead with no lock clear of it for 1.5 s: back out the same way)
+    const bool walled = d.wallAhead && d.wallSince > 0 && now - d.wallSince > 1.5;
+    if ((std::fabs(alpha) > 1.9f || walled) && v < 2.0f && now > d.reverseUntil && now > d.forwardTurnUntil) {
+        d.wallSince = -1;
         // reversing with the wheel the other way swings the nose to the target; that lock, else straight, else the other
         // lock, whichever backs clear of cars, people and walls
         const int pref = alpha > 0 ? -1 : 1;
@@ -1228,6 +1240,7 @@ unsigned Throttle(float vt, float alpha) {
 void Status(double now, float vt, float alpha) {
     if (now - g_d.lastStatus < 1.0) return;
     g_d.lastStatus = now;
+    if (!strcmp(g_d.hold, "too close") || !strcmp(g_d.hold, "pedestrian")) Log("autodrive: held by %s", g_d.closeWhat);
     Log("autodrive: status %s at %.2f,%.2f,%.2f s %.1f/%.1f off %.2f v %.2f target %.2f hold '%s' alpha %.0f yaw %.2f keys %c%c%c%c%c badas %s",
         AutoDriveModeName(g_state.mode), g_d.x, g_d.y, g_d.z, g_route.s, g_route.length, g_route.off, g_d.vf, vt, g_d.hold, alpha * 180 / kPi,
         g_d.yawRate, (g_d.keys & kUp) ? 'U' : '-', (g_d.keys & kDown) ? 'D' : '-', (g_d.keys & kLeft) ? 'L' : '-', (g_d.keys & kRight) ? 'R' : '-',
