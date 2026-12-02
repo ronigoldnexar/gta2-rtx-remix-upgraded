@@ -91,7 +91,7 @@ and does nothing.
   blocks of, closer than now, counts too, and the leading corners must stay over road or pavement on his level
   (`hold 'wall'`; then another lock or straight if that one is clear). A moving car is also checked where it
   will be in 0.5 and 1 s; merging (off the lane line or manoeuvring), a car coming up from behind on the side
-  he moves to is checked where it will be in 0.5-1.5 s (`hold 'giving way to a car'`). Turning round is done at a walk (0.9 blocks/s, `hold 'turning round'`). In close
+  he moves to is checked where it will be in 0.5-1.5 s (`hold 'giving way to a car'`). Turning round is done at a walk (0.9 blocks/s, `hold 'turning round'`) and only with no moving car within 3.5 blocks (`hold 'waiting to turn round'`). In close
   quarters (slow or turning hard, a standing car within 1.7 blocks beside or ahead) it moves at a walk (0.6
   blocks/s). Cars ahead in the lane are kept 1.35 blocks centre to centre plus `0.5 + 0.3 v`.
 - **Recovery**: wanting to move (target over 0.3 blocks/s, no BADAS brake) and not 0.4 blocks further in
@@ -119,8 +119,7 @@ and does nothing.
   straight, else the other lock: the first that backs clear) until the
   nose is within 65 degrees of the route (0.4-1.8 s, only with the space behind clear, above), then
   forward at full lock.
-- **Hits** in the log say whether he was moving (`moving: ours`), struck while standing, or shot (`gunfire`: a
-  bullet adds 800 to the damage word); the summary counts all and those while moving.
+- **Hits** in the log say whether he was moving (`moving: ours`), struck while standing, or shot (`gunfire`: a rise in round hundreds of 500 or more, bullets and fire); the summary counts all and those while moving.
 - **Off**: J, any arrow, leaving the car, another car, a WASTED/BUSTED beat, or arriving (within 1.2
   blocks of the route's end, under 0.6 blocks/s: `arrived`, shown 5 s).
 - **Keys**: while on, the game's Up/Down/Left/Right and Space are the auto-driver's through the

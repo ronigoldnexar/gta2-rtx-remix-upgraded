@@ -1217,6 +1217,14 @@ float PlanSpeed(double now) {
     if (d.mergeSince > 0 && now - d.mergeSince > 3.0 && strcmp(why, "giving way to a car") != 0 && vt > 0.6f) { vt = 0.6f; why = "creeping out"; }
     // turning round (facing well off the route): a walk, whatever the plan says
     if (std::fabs(d.lastAlpha) > 1.0f && vt > 0.9f) { vt = 0.9f; why = "turning round"; }
+    // turning round only in a quiet moment: no moving car within 3.5 blocks (the last hits of 2 Dec were all turns
+    // round across traffic at the QA arrival points)
+    if (std::fabs(d.lastAlpha) > 1.0f && v < 1.2f && vt > 0.0f) {
+        for (const Other& o : g_others)
+            if (!o.ped && o.speed > 0.3f && std::fabs(o.z - d.z) < 0.9f && std::hypot(o.x - d.x, o.y - d.y) < 3.5f) {
+                vt = 0.0f; why = "waiting to turn round"; break;
+            }
+    }
     // manoeuvring (a hard turn, off the lane line): the leading corners must stay over road or pavement (QA: a
     // three-point turn's forward leg drove into a wall)
     // (not a corner of the route: the car follows the rounded lane there, tighter than full lock's circle, and a
@@ -1529,7 +1537,7 @@ void AutoDriveStep(bool worldLoaded) {
         }
         // his own doing when he was moving (QA r131 counts those); struck while standing is someone else's
         const int delta = dmg - g_d.lastDamage;
-        const bool gunfire = delta >= 800 && delta % 800 == 0;   // a bullet is 800 on the damage word (police, gangs)
+        const bool gunfire = delta >= 500 && delta % 100 == 0;   // bullets and fire: round steps (800 a pistol round, 1000...)
         bool ours = !gunfire && std::fabs(g_d.vf) > 0.25f;
         if (ours && no) {   // moving away from the nearest thing (backing while a car hits his nose): not his doing
             const float hx = std::sin(g_d.heading), hy = -std::cos(g_d.heading);
@@ -1615,7 +1623,8 @@ void AutoDriveStep(bool worldLoaded) {
     // marked blocked and another exit or route is taken, once per spot, before any hand-back
     {
         const char* h = g_d.hold;
-        const bool waiting = !strcmp(h, "giving way to a car") || !strcmp(h, "too close") || !strcmp(h, "car beside") || !strcmp(h, "close quarters");
+        const bool waiting = !strcmp(h, "giving way to a car") || !strcmp(h, "too close") || !strcmp(h, "car beside") || !strcmp(h, "close quarters") ||
+                             !strcmp(h, "waiting to turn round");
         if (waiting && now - g_d.progressT > 20.0 && std::hypot(g_d.x - g_d.exitSwitchX, g_d.y - g_d.exitSwitchY) > 3.0f && CityMapLevel()) {
             Log("autodrive: waited %.0f s to get out at %.1f,%.1f ('%s'): another exit", now - g_d.progressT, g_d.x, g_d.y, h);
             BlockRoute(*CityMapLevel(), r.s + 0.3f, r.s + 3.0f, "yield timeout");
@@ -1638,7 +1647,8 @@ void AutoDriveStep(bool worldLoaded) {
         if (g_d.progressT <= 0 || std::hypot(g_d.x - g_d.progressX, g_d.y - g_d.progressY) > 3.0f ||
             !strcmp(g_d.hold, "red light") || !strcmp(g_d.hold, "give way")) {
             g_d.progressX = g_d.x; g_d.progressY = g_d.y; g_d.progressT = now;
-        } else if (now - g_d.progressT > ((!strcmp(g_d.hold, "car ahead") || !strcmp(g_d.hold, "giving way to a car")) ? 150.0 : 60.0)) {
+        } else if (now - g_d.progressT > ((!strcmp(g_d.hold, "car ahead") || !strcmp(g_d.hold, "giving way to a car") ||
+                                            !strcmp(g_d.hold, "waiting to turn round")) ? 150.0 : 60.0)) {
             // (in a queue or waiting for a gap in the traffic: two and a half minutes before giving up)
             HandBack("no progress: take the wheel"); return;
         }
