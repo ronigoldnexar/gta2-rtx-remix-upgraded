@@ -99,7 +99,7 @@ and does nothing.
   behind on the side the rear swings to: hit #1 on 6 of 10 legs from 241,211.)
 - **Handing back** (mode `handed-back`, the HUD's TAKE THE WHEEL with the reason, 6 s): three recoveries within
   4 blocks of each other (`boxed in`), held in front at a standstill 20 s while backing up is refused (`boxed
-  in`), no 3 blocks of progress in 60 s outside red lights and give-ways (`no progress`), or hurt while holding
+  in`), no 3 blocks of progress in 60 s outside red lights and give-ways, 150 s in a queue or waiting for a gap in the traffic (`no progress`), or hurt while holding
   for a person (`under attack`). The car is left standing, the keys go back to the player. (r131 night leg 4:
   12 recoveries, 3 hits and a burnt van before.)
 - **Blocked lanes**: held 25 s by a car in his lane that never moves, or stuck twice at the same spot, the

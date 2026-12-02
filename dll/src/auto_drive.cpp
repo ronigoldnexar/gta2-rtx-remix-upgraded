@@ -1050,13 +1050,28 @@ float PlanSpeed(double now) {
             }
             if (along < -kOwnHalfLen - 0.4f) continue;   // well behind (the swinging tail is the arc's business)
             const float across = -rx * hy2 + ry * hx2;   // > 0: on his right
-            // a car beside him (moving or not) on the side he is turning to: hold until it is clear (ad_y: two cars
-            // pulling away beside him were turned into at a walk, the "drawing away" rule had dropped them)
-            if (!o.ped && std::fabs(d.lastAlpha) > 0.25f && across * d.lastAlpha > 0.0f && std::fabs(across) < (o.speed > 0.3f ? 1.3f : 0.95f) &&
-                along > -1.3f && along < 1.4f) {
-                limit(0.0f, "car beside");
-                d.obstacle = true; if (!d.obstacleKind[0]) d.obstacleKind = "car";
-                continue;
+            // a car beside him (moving or not) on the side he is turning to (ad_y: two cars pulling away beside him were
+            // turned into at a walk, the "drawing away" rule had dropped them): only if the turn's arc, at least a
+            // block of it, would come within 0.25 of it, now or where it will be in 0.5-1 s (a car queued in the next
+            // lane at a corner is left alone)
+            if (!o.ped && std::fabs(d.lastAlpha) > 0.25f && across * d.lastAlpha > 0.0f && std::fabs(across) < 1.6f &&
+                along > -1.3f && along < 1.6f) {
+                const int st = d.lastAlpha > 0 ? 1 : -1;
+                bool closeBy = ArcHits(o, (std::max)(ext, 1.0f), st, 0.25f, false);
+                for (float t = 0.5f; !closeBy && o.speed > 0.3f && t <= 1.01f; t += 0.5f) {
+                    Other f = o; f.x += o.vx * t; f.y += o.vy * t;
+                    closeBy = ArcHits(f, (std::max)(ext, 1.0f), st, 0.25f, false);
+                }
+                if (closeBy) {
+                    if (o.speed < 0.3f && !ArcHits(o, 1.2f, 0, 0.05f, false)) {   // straight on clears it: edge out straight
+                        d.forceSteer = 0; d.forceSteerUntil = now + 0.5;
+                        limit(0.6f, "edging past a car");
+                    } else {
+                        limit(0.0f, "car beside");
+                        d.obstacle = true; if (!d.obstacleKind[0]) d.obstacleKind = "car";
+                    }
+                    continue;
+                }
             }
             if (!o.ped && std::fabs(across) < 0.45f && (o.vx * hx2 + o.vy * hy2) > v + 0.5f) continue;   // drawing away, dead ahead
             if (o.ped && std::hypot(rx, ry) < 0.45f) continue;
@@ -1477,7 +1492,8 @@ void AutoDriveStep(bool worldLoaded) {
         if (g_d.progressT <= 0 || std::hypot(g_d.x - g_d.progressX, g_d.y - g_d.progressY) > 3.0f ||
             !strcmp(g_d.hold, "red light") || !strcmp(g_d.hold, "give way")) {
             g_d.progressX = g_d.x; g_d.progressY = g_d.y; g_d.progressT = now;
-        } else if (now - g_d.progressT > 60.0) {
+        } else if (now - g_d.progressT > ((!strcmp(g_d.hold, "car ahead") || !strcmp(g_d.hold, "giving way to a car")) ? 150.0 : 60.0)) {
+            // (in a queue or waiting for a gap in the traffic: two and a half minutes before giving up)
             HandBack("no progress: take the wheel"); return;
         }
     }
