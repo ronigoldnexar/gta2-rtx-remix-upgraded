@@ -80,7 +80,7 @@ and does nothing.
   about to hold (GTA2's full lock turns about a 1.5-block radius) and straight on, must stay clear of other
   cars' boxes (1.24 x 0.6 by their heading, a margin of `0.05 + 0.1 v` up to 0.15) and people; anything it would touch stops the car (`hold 'too
   close'`). A car already touching him counts only if the move comes closer. Manoeuvring (turning round,
-  backing, a hard lock, off the line at a walk) a car or person whose centre an arc pose comes within 1.3 (0.9)
+  backing, a hard lock, off the line at a walk) a car or person whose centre an arc pose comes within 1.3 (0.55 for a person)
   blocks of, closer than now, counts too, and the leading corners must stay over road or pavement on his level
   (`hold 'wall'`; then another lock or straight if that one is clear). A moving car is also checked where it
   will be in 0.5 and 1 s; merging (off the lane line or manoeuvring), a car coming up from behind on the side

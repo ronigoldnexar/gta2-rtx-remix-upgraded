@@ -869,7 +869,7 @@ bool ArcHits(const Other& o, float dist, int steer, float margin, bool centre = 
         // manoeuvring (a turn round, backing, a hard lock): centre to centre as well, whatever the boxes say (the
         // others' headings and sizes are guesses: r131 replays still touched with the boxes alone), only coming closer
         if (g_d.manoeuvre && centre) {
-            const float need = o.ped ? 0.9f : 1.3f, dn = std::hypot(o.x - x, o.y - y);
+            const float need = o.ped ? 0.55f : 1.3f, dn = std::hypot(o.x - x, o.y - y);   // (a person is small: his box does most)
             if (dn < need && dn < d0 - 0.02f) return true;
         }
     }
