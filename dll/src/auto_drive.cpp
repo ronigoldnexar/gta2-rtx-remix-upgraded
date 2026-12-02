@@ -885,7 +885,12 @@ const Other* ArcBlocked(float dist, int steer, float margin) {
         if (std::fabs(o.z - d.z) > 0.9f) continue;
         const float dd = std::hypot(o.x - d.x, o.y - d.y);
         if (dd > std::fabs(dist) + 2.5f || dd < 0.05f || (o.ped && dd < 0.45f)) continue;
-        if (dd < bd && ArcHits(o, dist, steer, margin)) { bd = dd; best = &o; }
+        bool hit = ArcHits(o, dist, steer, margin);
+        for (float t = 0.5f; !hit && !o.ped && o.speed > 0.3f && t <= 1.51f; t += 0.5f) {   // a moving one where it will be
+            Other f = o; f.x += o.vx * t; f.y += o.vy * t;                                    // (ad_k_ste: backed into a passing car)
+            hit = ArcHits(f, dist, steer, margin);
+        }
+        if (dd < bd && hit) { bd = dd; best = &o; }
     }
     return best;
 }
