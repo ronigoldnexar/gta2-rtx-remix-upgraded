@@ -1221,7 +1221,8 @@ float PlanSpeed(double now) {
     // three-point turn's forward leg drove into a wall)
     // (not a corner of the route: the car follows the rounded lane there, tighter than full lock's circle, and a
     // corner's kerb cells read as walls to the arc - a false 'wall' held a car at a corner in ad_u_wil_day)
-    if (vt > 0.0f && (std::fabs(d.lastAlpha) > 1.4f || now < d.forwardTurnUntil || r.off > 1.5f)) {
+    // (turning round at a walk counts from 57 degrees: ad_p_ste touched a wall at 79 with the 80-degree threshold)
+    if (vt > 0.0f && (std::fabs(d.lastAlpha) > 1.4f || (std::fabs(d.lastAlpha) > 1.0f && v < 1.2f) || now < d.forwardTurnUntil || r.off > 1.5f)) {
         const int steer = std::fabs(d.lastAlpha) > 0.3f ? (d.lastAlpha > 0 ? 1 : -1) : 0;
         const float dist = (std::max)(0.8f, v * v / (2.0f * g_cfg.decel) + 0.5f);
         if (WallOnArc(dist, now < d.forceSteerUntil ? d.forceSteer : steer)) {
