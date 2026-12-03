@@ -256,8 +256,43 @@ other's keys (a first attempt drove two games from one keyboard).
   not at all for a frame or two (the pass shares the main pass's frame and its 6 ms budget); the pass's car cost
   was 3.4-4.2 ms mean (p90 5.5-7.0 ms).
 
+### Lane goals, merging, resume after a hand-back (3 Dec; runs `ad_s3_*`, `ad_s4_ste_night`, build 22925ced)
+
+Each leg's destination is snapped to a lane (above), legs start on a lane and not in the harness's parking bay, and
+Downtown runs the QA chain (r131/r132) that ends at 236.5,207.95 and starts the next leg from 241,212 (the yard
+exit merging at 241,213). After a hand-back the harness (`gamerun/ad_test.py`) does what a player who took the wheel
+would do: it moves to that leg's goal lane, gets into a car (the developer scene key when no car is near), and drives
+the next leg from there. Those later legs are marked `resumed=1`, and a hand-back counts as *first-occurrence* only
+when the leg did not start from a resume. Hits are split as in "the BADAS policy" above: *ours* (moving, the other
+party on the side he moves toward, and not closing faster than he does), *struck while standing*, and *gunfire*.
+Numbers come from `gamerun/ad_final_report.py`.
+
+| run | legs | arrived | hand-backs (first) | other | hits ours | struck while standing | gunfire |
+|---|---|---|---|---|---|---|---|
+| Downtown day (QA chain + override) | 7 | 5 | 1 (1) | 1 timeout | 0 | 8 | 0 |
+| Downtown night (QA chain) | 7 | 7 | 0 | 0 | 0 | 4 | 0 |
+| Residential day | 6 | 6 | 0 | 0 | 0 | 0 | 0 |
+| Residential night (`ad_s3`, stopped after leg 1) | 2 | 1 | 1 (1) | 0 | 0 | 0 | 0 |
+| Residential night (`ad_s4`, rerun) | 6 | 5 | 1 (1) | 0 | 0 | 1 | 0 |
+| Industrial day | 6 | 6 | 0 | 0 | 0 | 1 | 0 |
+| Industrial night | 6 | 6 | 0 | 0 | 0 | 0 | 0 |
+| **all** | **40** | **36** | **3 (3) = 1 in 13** | **1** | **0** | **14** | **0** |
+
+- The three hand-backs: boxed in at Residential 143,152 (a car standing across his way; he backed up three times),
+  no progress at Residential 51,52 (a jam), and no progress at the Downtown merge at 241,214 (below). The one
+  timeout was a 150-block Downtown leg slowed by three jams; he drove round each of them (a car that never moves,
+  then another exit) and ran out of the harness's 280 s budget.
+- `ad_s3_ste_night` stopped after its hand-back: the resume moved him to an empty street at night with no car near.
+  The harness now uses the developer scene key in that case, and `ad_s4_ste_night` is the rerun.
+- The 241,212 start on the QA chain: in 3 of 4 starts (two a run) he backed round or pulled forward and merged. On the fourth,
+  a car standing face to face with him at the yard mouth (1.2 blocks ahead, 0.9 blocks to the side) and a stream of
+  people kept him waiting. The yield timeout picked another way out after 20 s, but it led through the same mouth,
+  and he handed back after 60 s with no progress. All four hits there were *struck while standing*.
+
 ### Open issues
 
+- **A face-off at a yard mouth** (Downtown 241,213): a car standing head-on in the only way out is waited for, not
+  backed away from. The yield timeout's other route can lead through the same mouth, and then he hands back.
 - **U-turns** on a narrow road can still put a wheel on the kerb in the forward leg of the three-point turn.
 - **Mission target** as the destination is implemented (the HUD's place arrow) but was not driven in these
   tests (no mission was running); a moving target is re-read every 2 s.
