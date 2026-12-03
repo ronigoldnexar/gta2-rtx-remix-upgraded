@@ -1636,6 +1636,7 @@ void AutoDriveStep(bool worldLoaded) {
             BlockRoute(*CityMapLevel(), r.s + 0.3f, r.s + 3.0f, "yield timeout");
             g_d.exitSwitchX = g_d.x; g_d.exitSwitchY = g_d.y;
             PlanFromHere("another exit");
+            g_d.progressT = now;   // the new way out gets its own time
         }
     }
     // give-ups (QA r131): boxed in (held in front by a car or a person at a standstill while backing up was refused),
@@ -1654,7 +1655,7 @@ void AutoDriveStep(bool worldLoaded) {
             !strcmp(g_d.hold, "red light") || !strcmp(g_d.hold, "give way")) {
             g_d.progressX = g_d.x; g_d.progressY = g_d.y; g_d.progressT = now;
         } else if (now - g_d.progressT > ((!strcmp(g_d.hold, "car ahead") || !strcmp(g_d.hold, "giving way to a car") ||
-                                            !strcmp(g_d.hold, "waiting to turn round")) ? 150.0 : 60.0)) {
+                                            !strcmp(g_d.hold, "waiting to turn round") || !strcmp(g_d.hold, "too close")) ? 150.0 : 60.0)) {
             // (in a queue or waiting for a gap in the traffic: two and a half minutes before giving up)
             HandBack("no progress: take the wheel"); return;
         }
