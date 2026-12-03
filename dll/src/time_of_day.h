@@ -22,6 +22,8 @@
 // 50 degrees at noon, and long slanted shadows morning and evening.
 #pragma once
 
+#include <cstdint>
+
 namespace gta2dx9 {
 
 struct TimeOfDaySettings {
@@ -44,6 +46,11 @@ struct TimeOfDaySettings {
     float lightsOffHour = 6.0f;
     float lightsOnHour = 18.0f;
     float lightsFadeMinutes = 15.0f;
+    // LIGHTING-V1: the city does not switch on in one frame. Each lamp, lit window, neon sign and car
+    // has its own on and off time, spread over this many game minutes around the hours above (on from a
+    // quarter of it before lightsOnHour, off from half of it before lightsOffHour), each light fading
+    // over lightsFadeMinutes/3 (at least 3 minutes). 0 = every light on the one clock, as before.
+    float lightsStaggerMinutes = 40.0f;
 
     // Where on Earth this city is. Latitude sets how high the sun climbs and how
     // steeply it rises; declination sets the season (+23.44 at the June
@@ -71,6 +78,38 @@ struct TimeOfDaySettings {
     // are switched off (rtx.atmosphere.cloudEnabled) so the day is a clear bright
     // one all the time; off leaves them as Remix has them.
     bool clearSky = true;
+
+    // Remix's exposure cap (rtx.autoExposure.maxExposure) and diffuse sky fill
+    // (rtx.atmosphere.skyIndirectRadianceScale) by day and by night, pushed when the
+    // sun crosses dayLookAboveDeg. 0 leaves the option to rtx.conf.
+    float dayLookAboveDeg = 0.0f;
+    float dayMaxExposure = 6.0f;
+    float nightMaxExposure = 2.5f;
+    float nightFixedExposure = 2.0f;   // FIX-REMIX-NIGHT-10: 0 = floating meter under the cap
+    // LIGHTING-V1: the night look (and the hold) once the sun is below nightLookBelowDeg; through the twilight the cap
+    // rises to twilightMaxExposure with the sun at twilightPeakDeg (the blue hour), 0 = a straight night-day ramp.
+    float nightLookBelowDeg = -12.0f;
+    // The meter's target by day and at full night (see UpdateDayLook: the night pinned at the cap, no meter switch).
+    float dayTargetYf = 0.13f;
+    float nightTargetYf = 0.60f;
+    float twilightMaxExposure = 5.0f;
+    float twilightPeakDeg = -4.0f;
+    // The night sky's airglow (rtx.atmosphere.nightSkyBrightness) at night and at the blue hour; 0 leaves rtx.conf's.
+    float nightAirglow = 0.008f;
+    float twilightAirglow = 0.14f;
+    // Remix's global emissive scale by day (rtx.emissiveIntensity; 1 at night); 0 leaves rtx.conf's.
+    float dayEmissive = 0.20f;
+    // The moon at full night: its light's share of the sun's (rtx.atmosphere.directionalLightRadianceScale) and its
+    // shadow softness in degrees (rtx.atmosphere.sunShadowSoftnessDeg), eased in through the twilight.
+    float nightMoonScale = 0.5f;
+    float nightMoonSoftDeg = 10.0f;
+    float daySkyFill = 3.0f;
+    float nightSkyFill = 1.0f;
+
+    // Under Remix at night: a dim warm light carried just above the player, as a
+    // fraction of a map lamp's strength (0 = off). GTA2's constant ambient lit every
+    // surface; a path tracer has none, so a covered pocket no lamp reaches was black.
+    float playerFill = 0.25f;
 };
 
 TimeOfDaySettings& TimeOfDay();
@@ -81,12 +120,30 @@ void TimeOfDayUpdate();
 // Back to startHour. Called when a level begins, so every run starts at 2 am.
 void TimeOfDayReset();
 
+// FIX-REMIX-3: forget what was sent to Remix so the next frame pushes the clock's whole preset
+// (sun, day/night look, clouds) again, the hour untouched; logged with `why`. Called when a
+// level's world has loaded, whatever the view.
+void TimeOfDayRepush(const char* why);
+
 // The clock, 0 .. 24.
 float TimeOfDayHour();
 void  TimeOfDaySetHour(float hour);
 
 // What was last computed, whether or not it reached Remix.
 void TimeOfDayAngles(float* elevationDeg, float* rotationDeg);
+
+// WEATHER-V2: how overcast the weather makes the sky, 0 clear .. 1 grey (set every frame by
+// dll/src/weather.cpp; 0 while [weather] is off). Under Remix it switches the cloud layer on and
+// raises its coverage, dims the sun's direct light, softens its shadows and raises the sky fill.
+void TimeOfDaySetOvercast(float overcast);
+
+// LIGHTING-V1: the plain renderer's classic (top-down) view at this hour and weather: a tint for the game's frame and how
+// much of it applies (0 = untouched, the original pixels: full day and a clear sky), and the night share for the lamps'
+// pools (0 by day .. 1 at night). Composed here with the clock and TimeOfDaySetOvercast, like the Remix keys.
+void TimeOfDayClassicGrade(float tint[3], float* amount, float* night);
+// LIGHTING-CLASSIC: how much of the picture is the classic view (1 settled top-down, 0 a street view, between through the
+// camera move); under Remix the night takes a classic-only exposure bias from it.
+void TimeOfDaySetClassicWeight(float w);
 
 // Whether the last push went through, and how many have.
 bool        TimeOfDayPushed();
@@ -133,5 +190,16 @@ float DaylightGateFactor(const DaylightGate& gate);
 
 // The same for an arbitrary time of day, 0..24.
 float DaylightGateFactorAtHour(const DaylightGate& gate, float hour);
+
+// LIGHTING-V1: DaylightGateFactor for one light, whose own on/off times are drawn from `key` (a stable
+// identity: a map lamp's placement key, a window's id, a car's handle) within lightsStaggerMinutes.
+// key 0 is the shared clock (DaylightGateFactor). Every view and both renderers use the same times.
+float DaylightGateFactorKeyed(const DaylightGate& gate, uint64_t key);
+float DaylightGateFactorKeyedAtHour(const DaylightGate& gate, uint64_t key, float hour);
+
+// LIGHTING-V1: a car's head and tail lamps at dusk and dawn, 0..1, by its own staggered time (key: the vehicle's
+// placement object, the one pointer both the lamp lenses in car_bodies.cpp and the Remix beams in
+// synthetic_lights.cpp know the car by), so a car's lenses and its beams come on together.
+float CarLampsDaylight(uintptr_t object);
 
 }  // namespace gta2dx9

@@ -204,6 +204,24 @@ bool RemixApiInit() {
         }
     }
 
+    // WEATHER-V2: the fork's game-value store (remixapi_SetGameValue / GetGameValue), which
+    // the runtime's weather blender reads (__weather.target, __weather.blend_seconds). In the
+    // Remix Plus 1.5+ header (dll/deps/bridge_api/remix/remix_c.h) they are slots 36 and 40;
+    // taken only when that layout matched and both slots are filled. The filled slots past
+    // the probed range are logged so a different bridge shows up in the log, not as a crash.
+    {
+        char seen[256] = "";
+        size_t at = 0;
+        for (int i = kProbedSlots; i < 41 + 64 && at + 6 < sizeof(seen); ++i) {
+            if (slots[i]) at += snprintf(seen + at, sizeof(seen) - at, " %d", i);
+        }
+        Log("remix: table slots filled past %d:%s", kProbedSlots - 1, seen[0] ? seen : " none");
+        if (layout->atmosphere && layout->createMaterial == 1 && slots[36] && slots[40]) {
+            mapped.SetGameValue = reinterpret_cast<PFN_remixapi_SetGameValue>(slots[36]);
+            mapped.GetGameValue = reinterpret_cast<PFN_remixapi_GetGameValue>(slots[40]);
+        }
+    }
+
     g_interface = mapped;
     g_available = true;
     g_atmosphere = layout->atmosphere;
@@ -245,6 +263,17 @@ const char* RemixApiStatusText() { return g_status; }
 
 namespace {
 int g_diInitial = 16, g_diSpatial = 3, g_diDisocclusion = 8;
+// QA5090-TDR-2: 0 (default) keeps the radiance cache's scene bounds across a Remix camera cut, so a cut (a warp, a
+// respawn) no longer tears the cache down and re-creates it; 1 = the runtime's own (re-made on every cut). [camera]
+// remix_nrc_reset_on_cut, GTA2DX9_NRC_RESET_ON_CUT.
+int g_nrcResetOnCut = 0;
+// QA5090-TDR-2: rtx.uniqueObjectDistance pushed once when the runtime comes up ([camera] remix_cut_distance, tiles,
+// GTA2DX9_REMIX_CUT_DISTANCE; 0 = rtx.conf's own). It is both the instance-match radius and the camera-cut distance.
+int g_cutDistance = 4;
+// QA5090-TDR-3: opacity micromaps. 0 off for good (pushed at start), 1 the runtime's own, 2 on but switched off around our
+// camera cuts (world_view.cpp). [camera] remix_omm, GTA2DX9_REMIX_OMM; remix_cut_hold_frames, remix_omm_back_frames.
+int g_ommMode = 0, g_cutHoldFrames = 4, g_ommBackFrames = 30;
+bool g_cutDistancePushed = false;
 std::vector<std::pair<std::string, std::string>> g_extraConfig;
 
 void ApplyLightSampling() {
@@ -266,6 +295,29 @@ void ApplyLightSampling() {
         const bool ok = RemixSetConfig("rtx.neuralRadianceCache.qualityPreset", "2");
         Log("remix: rtx.neuralRadianceCache.qualityPreset = 2 %s", ok ? "set" : "refused");
     }
+    // QA5090-TDR-2 (5090 TDRs: r1 storm night 60 ms after one cut, tdr/base1 after 15 cuts in a row): every Remix
+    // camera cut logged 'NRC SDK: Loading the default network config data' + 'Context successfully initialized', the
+    // neural radiance cache torn down and re-made while the frames before it were still on the GPU. With the scene
+    // bounds kept the cut resets the history only (tdr/e2: 33 cuts, 1 context, the one at start).
+    if (g_cutDistance > 0) {
+        char text[16];
+        snprintf(text, sizeof(text), "%d", g_cutDistance);
+        g_cutDistancePushed = RemixSetConfig("rtx.uniqueObjectDistance", text);
+        Log("remix: rtx.uniqueObjectDistance = %s %s (QA5090-TDR-2: the camera-cut distance; remix_cut_distance=0: rtx.conf's)", text,
+            g_cutDistancePushed ? "set" : "refused");
+    }
+    if (g_ommMode == 0) {
+        const bool ok = RemixSetConfig("rtx.opacityMicromap.enable", "False");
+        Log("remix: rtx.opacityMicromap.enable = False %s (QA5090-TDR-3: a camera cut frees the micromaps under kept BLASes; "
+            "remix_omm=1: the runtime's own, 2: off around our cuts only)", ok ? "set" : "refused");
+    } else {
+        Log("remix: opacity micromaps %s (QA5090-TDR-3 remix_omm=%d)", g_ommMode == 2 ? "on, switched off around our camera cuts" : "the runtime's own", g_ommMode);
+    }
+    if (!g_nrcResetOnCut) {
+        const bool ok = RemixSetConfig("rtx.neuralRadianceCache.resetSceneBoundsOnCameraCut", "False");
+        Log("remix: rtx.neuralRadianceCache.resetSceneBoundsOnCameraCut = False %s (QA5090-TDR-2; remix_nrc_reset_on_cut=1: the runtime's own)",
+            ok ? "set" : "refused");
+    }
     for (const auto& kv : g_extraConfig) {
         const bool ok = RemixSetConfig(kv.first.c_str(), kv.second.c_str());
         Log("remix: [remix_config] %s = %s %s", kv.first.c_str(), kv.second.c_str(),
@@ -276,6 +328,21 @@ void ApplyLightSampling() {
 
 void RemixLoadConfigSection(const char* iniPath) {
     g_extraConfig.clear();
+    {
+        char b[8] = {};
+        g_nrcResetOnCut = GetEnvironmentVariableA("GTA2DX9_NRC_RESET_ON_CUT", b, sizeof b) ? (atoi(b) != 0 ? 1 : 0)
+                                                                                         : (GetPrivateProfileIntA("camera", "remix_nrc_reset_on_cut", 0, iniPath) != 0 ? 1 : 0);
+        g_cutDistance = GetEnvironmentVariableA("GTA2DX9_REMIX_CUT_DISTANCE", b, sizeof b) ? atoi(b)
+                                                                                        : static_cast<int>(GetPrivateProfileIntA("camera", "remix_cut_distance", 4, iniPath));
+        if (g_cutDistance < 0) g_cutDistance = 0;
+        g_ommMode = GetEnvironmentVariableA("GTA2DX9_REMIX_OMM", b, sizeof b) ? atoi(b)
+                                                                          : static_cast<int>(GetPrivateProfileIntA("camera", "remix_omm", 0, iniPath));
+        if (g_ommMode < 0 || g_ommMode > 2) g_ommMode = 0;
+        g_cutHoldFrames = static_cast<int>(GetPrivateProfileIntA("camera", "remix_cut_hold_frames", 4, iniPath));
+        g_cutHoldFrames = g_cutHoldFrames < 1 ? 1 : (g_cutHoldFrames > 30 ? 30 : g_cutHoldFrames);
+        g_ommBackFrames = static_cast<int>(GetPrivateProfileIntA("camera", "remix_omm_back_frames", 30, iniPath));
+        g_ommBackFrames = g_ommBackFrames < 2 ? 2 : (g_ommBackFrames > 600 ? 600 : g_ommBackFrames);
+    }
     static char buffer[16384];
     const DWORD n = GetPrivateProfileSectionA("remix_config", buffer, sizeof(buffer), iniPath);
     for (const char* p = buffer; n > 0 && *p; p += strlen(p) + 1) {
@@ -306,9 +373,60 @@ void RemixSetLightSampling(int initialSamples, int spatialSamples, int disocclus
     if (g_available) ApplyLightSampling();
 }
 
+int RemixOmmMode() { return g_ommMode; }
+int RemixCutHoldFrames() { return g_cutHoldFrames; }
+int RemixOmmBackFrames() { return g_ommBackFrames; }
+bool RemixSetOmm(bool on) {
+    const bool ok = RemixSetConfig("rtx.opacityMicromap.enable", on ? "True" : "False");
+    static long n = 0;
+    if (++n <= 200 || (n % 200) == 0) Log("remix: opacity micromaps %s for a camera cut, %s (%ld pushes)", on ? "back on" : "off", ok ? "set" : "refused", n);
+    return ok;
+}
+
+float RemixCutDistancePushed() { return g_cutDistancePushed ? static_cast<float>(g_cutDistance) : 0.0f; }
+
 bool RemixSetConfig(const char* key, const char* value) {
     if (!g_available || !g_interface.SetConfigVariable || !key || !value) return false;
     return g_interface.SetConfigVariable(key, value) == REMIXAPI_ERROR_CODE_SUCCESS;
+}
+
+bool RemixSetGameValue(const char* key, const char* value) {
+    if (!g_available || !g_interface.SetGameValue || !key || !*key || !value) return false;
+    return g_interface.SetGameValue(key, value) == REMIXAPI_ERROR_CODE_SUCCESS;
+}
+
+bool RemixGetGameValue(const char* key, char* out, unsigned outSize) {
+    if (!out || outSize == 0) return false;
+    out[0] = 0;
+    if (!g_available || !g_interface.GetGameValue || !key || !*key) return false;
+    uint32_t actual = 0;
+    if (g_interface.GetGameValue(key, out, outSize, &actual) != REMIXAPI_ERROR_CODE_SUCCESS) return false;
+    if (actual == 0 || actual > outSize) { out[0] = 0; return false; }
+    return true;
+}
+
+bool RemixHasGameValues() { return g_available && g_interface.SetGameValue != nullptr; }
+
+// HANG-3 repro: [devtools] bridge_setconfig_storm=N sends N SetConfigVariable calls (an option already at its pushed value) every
+// frame. The bridge server reads a SetConfigVariable's two strings with a raw DataQueue::pull, which can roll the data ring over
+// without clearing serverResetPosRequired (docs/hang-bridge-ring.md); with a small ring (bridge.conf clientChannelMemSize) the
+// storm makes a rollover land inside one of them within a minute. GTA2DX9_SETCONFIG_STORM=N overrides.
+void RemixStressTick() {
+    static int storm = -1;
+    if (storm < 0) {
+        char b[16] = {};
+        storm = GetEnvironmentVariableA("GTA2DX9_SETCONFIG_STORM", b, sizeof b) ? atoi(b) : 0;
+        if (!storm) {
+            char ini[MAX_PATH];
+            DWORD n = GetModuleFileNameA(nullptr, ini, MAX_PATH);
+            char* slash = n && n < MAX_PATH ? strrchr(ini, '\\') : nullptr;
+            if (slash) { strcpy(slash + 1, "gta2dx9.ini"); storm = static_cast<int>(GetPrivateProfileIntA("devtools", "bridge_setconfig_storm", 0, ini)); }
+        }
+        if (storm < 0) storm = 0;
+        if (storm) Log("remix: bridge_setconfig_storm = %d SetConfigVariable calls a frame (HANG-3 repro)", storm);
+    }
+    if (!storm || !g_available) return;
+    for (int i = 0; i < storm; ++i) RemixSetConfig("rtx.skyMode", "1");
 }
 
 }  // namespace gta2dx9

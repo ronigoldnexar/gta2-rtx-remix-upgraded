@@ -20,6 +20,7 @@
 #include "gibs.h"
 #include "light_bench.h"
 #include "world_view.h"
+#include "model_store.h"
 
 #include <cmath>
 #include <d3d9.h>
@@ -388,6 +389,266 @@ bool DrawGate(DaylightGate& gate, const char* what) {
 
 bool ApplyRemixOption(const char* key, const char* value);   // defined below
 
+// ---- Camera: the chase and first-person views ------------------------------------------
+//
+// See view_modes.h. Everything here is a field of ViewModeSettings, which the
+// settings table saves with the rest.
+void DrawCamera() {
+    ViewModeSettings& vm = ViewModes();
+    bool changed = false;
+
+    ImGui::SeparatorText("View");
+    int mode = vm.mode;
+    changed |= ImGui::RadioButton("Classic (top down)", &mode, 0);
+    ImGui::SameLine();
+    changed |= ImGui::RadioButton("Third person", &mode, 1);
+    ImGui::SameLine();
+    changed |= ImGui::RadioButton("First person", &mode, 2);
+    if (mode != vm.mode) SetViewMode(static_cast<ViewMode>(mode));
+    Help("Classic is GTA2's own view from above. Third person is a chase camera behind you, on foot or "
+         "at the wheel, with mouse orbit that swings back behind you. First person is from your eyes, "
+         "or the driving seat, with mouse look. The key below cycles the three in game.");
+
+    // The key that cycles the views: the handful that GTA2's own default
+    // controls leave free, plus the mouse's spare buttons.
+    struct Key { int vk; };
+    static const Key keys[] = {{'V'}, {'C'}, {'B'}, {'N'}, {'M'}, {'Q'}, {'E'}, {'R'},
+                               {VK_HOME}, {VK_INSERT}, {VK_CAPITAL}, {VK_OEM_3},
+                               {VK_F6}, {VK_F7}, {VK_F8}, {VK_F9},
+                               {VK_NUMPAD0}, {VK_NUMPAD5}, {VK_MBUTTON}, {VK_XBUTTON1}, {VK_XBUTTON2}};
+    ImGui::SetNextItemWidth(S(160.0f));
+    if (ImGui::BeginCombo("Cycle views with", KeyName(vm.toggleKey))) {
+        for (const Key& k : keys) {
+            const bool selected = vm.toggleKey == k.vk;
+            if (ImGui::Selectable(KeyName(k.vk), selected)) {
+                vm.toggleKey = k.vk;
+                changed = true;
+            }
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    Help("Pressed in game, with the menu closed. Any other key can be set as toggle_key under "
+         "[camera] in gta2dx9.ini.");
+
+    ImGui::SeparatorText("Status");
+    const PlayerState& player = ViewPlayer();
+    if (vm.mode == 0) {
+        ImGui::TextColored(kDim, "Classic view; the player is not looked for.");
+    } else if (player.valid) {
+        ImGui::TextColored(kGood, "Player found (%s): %s at x %.1f  y %.1f  level %.2f", player.source,
+                           player.inVehicle ? "in a car" : "on foot", player.x, player.y, player.z);
+        float yaw = 0.0f, pitch = 0.0f;
+        ViewCameraAngles(&yaw, &pitch);
+        ImGui::Text("%s  --  camera yaw %.0f, pitch %.0f, speed %.1f blocks/s", ViewCameraStatus(), yaw,
+                    pitch, ViewPlayerSpeed());
+    } else {
+        ImGui::TextColored(kWarn, "%s", ViewCameraStatus());
+        Help("The player is recognised by the shape of his own structure in gta2.exe, looked for in "
+             "the player object and the camera, and failing both taken as whoever the game's camera is "
+             "centred on. Until he is found the classic view is shown.");
+    }
+    if (!SpawnOffscreenActive() && vm.mode != 0 && vm.gameViewScale > 1.0f) {
+        ImGui::TextColored(kWarn, "Spawn offscreen is off: cars and people will only appear near you.");
+    }
+
+    ImGui::SeparatorText("Mouse");
+    changed |= ImGui::Checkbox("Mouse look", &vm.mouseLook);
+    Help("Orbit in third person, look around in first person. The mouse is taken only while a level "
+         "is up and this menu is closed; GTA2 itself never uses it in game.");
+    ImGui::SameLine();
+    changed |= ImGui::Checkbox("Invert Y", &vm.invertY);
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Sensitivity", &vm.mouseSensitivity, 0.2f, 4.0f, "%.2fx");
+    Help("1 is a quarter turn across the window's width.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Largest step a frame", &vm.mouseMaxStep, 5.0f, 100.0f, "%.0f counts");
+    Help("A remote pointer (VNC, remote desktop) arrives as positions, not motion; a frame's look is "
+         "clamped to this, and a jump eight times it is ignored as the pointer being parked.");
+
+    ImGui::SeparatorText("Turning");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Turn speed", &vm.turnSpeed, 25.0f, 200.0f, "%.0f %%");
+    Help("Scales every turn below at once: camera, keyboard look, mouse, the figure. 50 halves them; "
+         "the ini key is turn_speed.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Turn rate on foot", &vm.turnRateFoot, 30.0f, 720.0f, "%.0f deg/s");
+    Help("The fastest the third-person camera turns on foot (mouse orbit, the re-centre).");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Chase turn rate in a car", &vm.turnRateCar, 30.0f, 720.0f, "%.0f deg/s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Chase damping in a car", &vm.tpChaseTau, 0.1f, 2.0f, "%.2f s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("First-person ease", &vm.fpSmooth, 0.02f, 0.5f, "%.2f s");
+    Help("First person: the view eases onto the car (or the heading, when the keys are the game's) over this long.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Figure turn rate", &vm.pedDrawnTurnRate, 60.0f, 720.0f, "%.0f deg/s");
+    Help("Third person on foot: your drawn figure turns no faster than this, eased, although the game "
+         "snaps the heading underneath; the game's own movement is unchanged.");
+
+    ImGui::SeparatorText("Controls on foot");
+    changed |= ImGui::Checkbox("Camera-relative keys", &vm.navMap);
+    Help("The arrows mean 'walk that way as the camera sees it', as a modern game plays; the "
+         "pedestrian is steered there through the game's own turn keys. Off: the game's keys as they are.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("First-person key turn", &vm.fpTurnKeyRate, 20.0f, 240.0f, "%.0f deg/s");
+    Help("The full rate Left/Right turn the view at; it starts at the rate below and winds up over the ramp.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Key turn starts at", &vm.fpTurnKeyStart, 5.0f, 120.0f, "%.0f deg/s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Key turn ramp", &vm.fpTurnKeyRamp, 0.0f, 2.0f, "%.2f s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Follow at a walk", &vm.tpFollowTauWalk, 0.0f, 4.0f, "%.1f s");
+    Help("Third person on foot, the soft follow (as GTA V): while you walk the camera eases round behind "
+         "the way you go over about this long; a turn key pressed while standing turns you and the camera "
+         "follows. Standing still with no key held, it holds. 0 turns the follow off (held orbit).");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Follow at a run", &vm.tpFollowTauRun, 0.1f, 4.0f, "%.1f s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Follow waits", &vm.tpFollowDelay, 0.0f, 2.0f, "%.2f s");
+    changed |= ImGui::Checkbox("Orbit follows the walk", &vm.tpOrbitFollow);
+    Help("Third person on foot, the earlier drift: on, the camera drifts round behind whichever way you walk "
+         "(over the time below). Off with the follow at 0: it holds its yaw while you walk and re-centres "
+         "slowly behind you after you have walked straight away from it for a while.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Re-centre after", &vm.tpRecentreDelay, 0.5f, 6.0f, "%.1f s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Re-centre over", &vm.tpRecentreTau, 1.0f, 8.0f, "%.1f s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Re-centre rate", &vm.tpRecentreRate, 5.0f, 120.0f, "%.0f deg/s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Orbit drifts behind in", &vm.tpOrbitTau, 0.3f, 4.0f, "%.1f s");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Turn dead band", &vm.navDeadband, 2.0f, 30.0f, "%.0f deg");
+
+    ImGui::SeparatorText("Third person");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Distance behind", &vm.tpDistance, 1.0f, 8.0f, "%.2f blocks");
+    Help("A GTA2 block is about 2 m; a car is about one block long.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Height above", &vm.tpHeight, 0.2f, 4.0f, "%.2f blocks");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Look ahead", &vm.tpLookAhead, 0.0f, 3.0f, "%.2f blocks");
+    Help("The point the camera looks at sits this far ahead of you, which keeps the road in the "
+         "frame rather than your roof.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Look height", &vm.tpLookHeight, 0.0f, 1.5f, "%.2f blocks");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("On foot, scale by", &vm.tpFootScale, 0.3f, 1.0f, "%.2f");
+    Help("Distance and height are smaller on foot, where a car-sized view is too far away.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Field of view##tp", &vm.tpFov, 25.0f, 100.0f, "%.0f deg");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Swing round in", &vm.tpFollow, 0.0f, 1.0f, "%.2f s");
+    Help("How long the camera takes to swing round behind you after a turn. 0 is rigid.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Orbit returns after##tp", &vm.tpReturnDelay, 0.0f, 10.0f,
+                                  vm.tpReturnDelay <= 0.0f ? "never" : "%.1f s");
+    changed |= ImGui::Checkbox("Pull in front of walls", &vm.tpCollide);
+    Help("The camera stops short of the first solid block between you and where it wants to be, "
+         "rather than showing the inside of a building.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Over the shoulder", &vm.tpShoulder, 0.0f, 0.6f, "%.2f blocks");
+    Help("On foot the camera sits this far to your right, so you are not a figure in the dead centre.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Pull back at speed", &vm.tpPullBack, 0.0f, 3.0f, "%.2f blocks");
+    Help("The camera drops back and rises a little as you speed up, and comes in again as you slow.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Lean into turns##tp", &vm.tpLean, 0.0f, 2.0f, "%.2f");
+
+    ImGui::SeparatorText("First person");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Eye height on foot", &vm.fpEyeFoot, 0.3f, 1.2f, "%.2f blocks");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Eye height in a car", &vm.fpEyeCar, 0.2f, 1.0f, "%.2f blocks");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Eye forward on foot", &vm.fpForwardFoot, 0.0f, 0.6f, "%.2f blocks");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Eye forward in a car", &vm.fpForwardCar, 0.0f, 1.0f, "%.2f blocks");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Field of view##fp", &vm.fpFov, 40.0f, 110.0f, "%.0f deg");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Look returns after##fp", &vm.fpReturnDelay, 0.0f, 10.0f,
+                                  vm.fpReturnDelay <= 0.0f ? "never" : "%.1f s");
+    changed |= ImGui::Checkbox("Hide my own body and car", &vm.fpHideOwnBody);
+    Help("From your own eyes your sprite would be a picture of your head in front of the camera, "
+         "and your car's roof a lid over it. Off draws both anyway.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Head bob on foot", &vm.fpHeadBob, 0.0f, 2.0f, "%.2f");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Lean and dip in a car", &vm.fpLean, 0.0f, 2.0f, "%.2f");
+    Help("The view dips under braking, lifts under power and leans into turns, as a head does.");
+
+    ImGui::SeparatorText("Both views");
+    changed |= ImGui::Checkbox("Stand pedestrians up", &vm.uprightPeds);
+    Help("GTA2 draws people from above and lies them flat on the road, which from a low camera is a "
+         "line. On, each one on his feet is stood up: as a walking figure, or with the box below off, "
+         "as his own picture facing the camera.");
+    ImGui::SameLine();
+    changed |= ImGui::Checkbox("as walking figures", &vm.groundPedFigures);
+    changed |= ImGui::Checkbox("Imported 3D models for cars and people", &vm.groundModels);
+    Help("Models from gta2dx9_models beside the game (tools/import_assets.py turns glTF files into them; "
+         "the shipped set is Kenney's MIT-licensed vehicles and character) stand in for the cars' domes and "
+         "the box figures while a ground view is up. The flat top-down view never uses them.");
+    ImGui::SameLine();
+    ImGui::TextColored(ModelsAvailable() ? kGood : kDim, "%s", ModelsAvailable() ? "models loaded" : "no models folder");
+    Help("Small three-dimensional people - head, body, arms and legs that swing with their pace - in "
+         "place of the top-down sprite. GTA2 has no side-on artwork, so this is the nearest thing to a "
+         "person its data allows from the ground.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Car height from the ground", &vm.groundCarHeight, 0.1f, 0.6f, "%.2f blocks");
+    Help("While a chase or first-person view is up, cars stand this high (a real car is about 0.7 of a "
+         "block); the top-down view keeps its own low dome.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Car body squareness", &vm.groundCarShoulder, 0.15f, 1.0f, "%.2f");
+    Help("Lower is boxier: steeper sides and a flatter roof.");
+    changed |= ImGui::Checkbox("Tyres in ground views", &vm.groundCarWheels);
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Game's view, scaled", &vm.gameViewScale, 1.0f, 4.0f, "%.2fx");
+    Help("The game creates, draws and removes cars and people inside the window its own camera "
+         "frames. A chase camera sees past that window, so it is widened by this much while one is "
+         "up. Needs Spawn offscreen (Sprites tab) on. Bigger is more traffic to simulate.");
+
+    ImGui::SeparatorText("Switching views");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Travel time", &vm.transitionSeconds, 0.0f, 4.0f, vm.transitionSeconds <= 0.0f ? "cut" : "%.2f s");
+    Help("The camera travels from one view to the next - from the sky down to the street and back - "
+         "rather than cutting. 0 cuts.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Arc height", &vm.transitionArc, 0.0f, 1.0f, "%.2f of the distance");
+    Help("How far the path bows upward on the way, as a fraction of the distance travelled, to clear "
+         "the rooftops. Any point still inside a building is lifted out of it regardless.");
+
+    ImGui::SeparatorText("Motion");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Full speed is", &vm.referenceSpeed, 2.0f, 20.0f, "%.1f blocks/s");
+    Help("The speed at which the pull-back, the field of view stretch and the lean reach full "
+         "strength. The status line above shows your speed now; a car flat out is a good value.");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Field of view at speed", &vm.speedFov, 0.0f, 30.0f, "+%.0f deg");
+    ImGui::SetNextItemWidth(S(240.0f));
+    changed |= ImGui::SliderFloat("Impact shake", &vm.impactShake, 0.0f, 3.0f, "%.2f");
+    Help("A kick to the camera when you stop hard - a wall, another car.");
+    {
+        const char* choices[] = {"Leave Remix's own setting", "On in these views, off in classic", "On everywhere"};
+        ImGui::SetNextItemWidth(S(300.0f));
+        if (ImGui::Combo("Motion blur (RTX Remix)", &vm.motionBlur, choices, 3)) changed = true;
+        Help("RTX Remix's per-object motion blur, pushed through its API. It reads motion from the "
+             "same transforms that drive frame generation, so cars and the city streak the way they move.");
+    }
+
+    if (ImGui::Button("Reset camera defaults")) {
+        const int keepMode = vm.mode;
+        const int keepKey = vm.toggleKey;
+        vm = ViewModeSettings{};
+        vm.mode = keepMode;
+        vm.toggleKey = keepKey;
+        changed = true;
+    }
+
+    if (changed) SettingsMarkDirty();
+}
+
 void DrawGeneral() {
     ImGui::SeparatorText("Status");
 
@@ -705,6 +966,12 @@ void DrawLighting() {
     ImGui::SliderFloat("Reference reach", &s.referenceRadius, 0.5f, 8.0f, "%.2f");
     ImGui::SetItemTooltip("The reach that lands exactly on the brightness above. 3 tiles is the "
                           "commonest radius in the shipped maps.");
+    if (ImGui::SliderFloat("Lamp pool cone", &s.poolConeDeg, 0.0f, 90.0f, s.poolConeDeg <= 0.0f ? "sphere" : "%.0f deg")) {
+        SettingsMarkDirty();
+    }
+    ImGui::SetItemTooltip("Street views: the light under a lamp-post's dish shines down in a cone of this half-angle, "
+                          "like a street luminaire, so it lights the pavement and the foot of the wall, not the whole "
+                          "facade. 0 = a sphere (lights everything around it).");
     if (ImGui::SliderFloat("Buried light lift", &s.buriedLift, 0.0f, 4.0f,
                            s.buriedLift <= 0.0f ? "off (left in the ground)" : "%.2f tiles up")) {
         SettingsMarkDirty();
@@ -2657,11 +2924,14 @@ void DebugMenuPoll() {
     // Polled rather than taken off WM_KEYDOWN: GTA2 reads the keyboard through
     // DirectInput, and relying on the message reaching the window proc first has
     // no advantage here. Alt+F4 is excluded so closing the game still closes it.
-    const bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-    const bool f4Down = (GetAsyncKeyState(VK_F4) & 0x8000) != 0 && !altDown;
-    DWORD pid = 0;
-    if (HWND foreground = GetForegroundWindow()) GetWindowThreadProcessId(foreground, &pid);
-    if (f4Down && !g_f4Down && pid == GetCurrentProcessId()) Toggle();
+    // Alt only asked about while F4 is down, and the foreground window only at the
+    // press: each is a wineserver call under Wine (PERF-3).
+    const bool f4Down = (GetAsyncKeyState(VK_F4) & 0x8000) != 0 && (GetAsyncKeyState(VK_MENU) & 0x8000) == 0;
+    if (f4Down && !g_f4Down) {
+        DWORD pid = 0;
+        if (HWND foreground = GetForegroundWindow()) GetWindowThreadProcessId(foreground, &pid);
+        if (pid == GetCurrentProcessId()) Toggle();
+    }
     g_f4Down = f4Down;
 
     if (g_visible) FeedMouse();
@@ -2742,6 +3012,10 @@ void DebugMenuRender() {
         if (ImGui::BeginTabBar("tabs")) {
             if (ImGui::BeginTabItem("General")) {
                 DrawGeneral();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Camera")) {
+                DrawCamera();
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Lighting")) {

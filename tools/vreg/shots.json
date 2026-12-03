@@ -1,0 +1,472 @@
+{
+ "comment": "tools/vreg: fixed camera shots in Downtown (wil). eye/at offsets from the point in blocks (x east, y south, z up from the point's level). Changing a pose or point invalidates its goldens: reseed. spawn_poses: fixed poses about the player where he starts (he faces north there), taken before any warp: after a developer warp his own figure is not drawn in the 3D views. He is ~0.45 blocks tall (1 block is ~4 m).",
+ "district": "wil",
+ "points": [
+  {
+   "name": "policehq",
+   "x": 157.5,
+   "y": 104.95,
+   "z": 2,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "cityinfo",
+   "x": 124.5,
+   "y": 126.95,
+   "z": 2,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "bank",
+   "x": 236.5,
+   "y": 207.95,
+   "z": 2,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "lights23",
+   "x": 120.5,
+   "y": 151.95,
+   "z": 2,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "yakuza1",
+   "x": 47.5,
+   "y": 150.95,
+   "z": 2,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "raised_w03",
+   "x": 241.5,
+   "y": 103.95,
+   "z": 5,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "m37",
+   "x": 8.5,
+   "y": 70.95,
+   "z": 4,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "restart1",
+   "x": 126.5,
+   "y": 95.5,
+   "z": 3,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  },
+  {
+   "name": "loonie",
+   "x": 64.5,
+   "y": 23.95,
+   "z": 2,
+   "poses": [
+    {
+     "name": "chase",
+     "eye": [
+      3.0,
+      3.0,
+      2.6
+     ],
+     "at": [
+      0,
+      0,
+      0.6
+     ],
+     "fov": 60
+    },
+    {
+     "name": "street",
+     "eye": [
+      0,
+      1.0,
+      1.6
+     ],
+     "at": [
+      0,
+      -10,
+      1.8
+     ],
+     "fov": 60
+    },
+    {
+     "name": "high",
+     "eye": [
+      -7.0,
+      0,
+      7.0
+     ],
+     "at": [
+      2.0,
+      0,
+      0
+     ],
+     "fov": 60
+    }
+   ]
+  }
+ ],
+ "spawn_poses": [
+  {
+   "name": "portrait_front",
+   "eye": [
+    0.35,
+    -0.65,
+    0.4
+   ],
+   "at": [
+    0,
+    0,
+    0.24
+   ],
+   "fov": 45
+  }
+ ]
+}

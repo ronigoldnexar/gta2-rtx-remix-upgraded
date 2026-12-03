@@ -45,6 +45,8 @@
 
 #include "hud_pass.h"
 
+#include "compat.h"
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -55,10 +57,10 @@
 #include "log.h"
 
 // File scope and plain C types, so the inline assembly below can name them.
-static volatile uint8_t s_inHud = 0;
-static volatile uint8_t s_part = 0xFF;
-static uintptr_t s_hudDraw = game::kHudDraw;
-static uintptr_t s_hudReturn = 0;
+ASM_USED static volatile uint8_t s_inHud ASM_NAME("_s_inHud") = 0;
+ASM_USED static volatile uint8_t s_part ASM_NAME("_s_part") = 0xFF;
+ASM_USED static uintptr_t s_hudDraw ASM_NAME("_s_hudDraw") = game::kHudDraw;
+ASM_USED static uintptr_t s_hudReturn ASM_NAME("_s_hudReturn") = 0;
 
 // Called in place of the HUD draw, with the game's this pointer still in ecx and
 // its arguments still on the stack: take our own return address off, call the
@@ -66,6 +68,7 @@ static uintptr_t s_hudReturn = 0;
 // the arguments - the callee's `ret n` or the caller - finds them where it
 // expects. The HUD is drawn once a frame and never recursively, so one saved
 // return address is enough.
+#ifdef _MSC_VER
 static __declspec(naked) void HudDrawThunk() {
     __asm {
         mov byte ptr [s_inHud], 1
@@ -78,6 +81,23 @@ static __declspec(naked) void HudDrawThunk() {
         ret
     }
 }
+#else
+extern "C" void HudDrawThunk();
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    "_HudDrawThunk:\n"
+    "    mov byte ptr [_s_inHud], 1\n"
+    "    mov byte ptr [_s_part], 0xFF\n"
+    "    pop dword ptr [_s_hudReturn]\n"
+    "    call dword ptr [_s_hudDraw]\n"
+    "    mov byte ptr [_s_inHud], 0\n"
+    "    mov byte ptr [_s_part], 0xFF\n"
+    "    push dword ptr [_s_hudReturn]\n"
+    "    ret\n"
+    ".att_syntax prefix\n"
+    );
+#endif
 
 // The stage-end arrow.
 //
@@ -98,9 +118,10 @@ static __declspec(naked) void HudDrawThunk() {
 //
 // The two calls in the arrows part go to a thunk that returns at once for that slot while
 // the switch is on, and otherwise jumps to the game's own routine.
-static volatile uint8_t s_hideStageArrow = 0;
-static uintptr_t s_arrowDraw = 0x004C82C0;
+ASM_USED static volatile uint8_t s_hideStageArrow ASM_NAME("_s_hideStageArrow") = 0;
+ASM_USED static uintptr_t s_arrowDraw ASM_NAME("_s_arrowDraw") = 0x004C82C0;
 
+#ifdef _MSC_VER
 static __declspec(naked) void ArrowDrawThunk() {
     __asm {
         cmp byte ptr [s_hideStageArrow], 0
@@ -114,6 +135,23 @@ static __declspec(naked) void ArrowDrawThunk() {
         jmp dword ptr [s_arrowDraw]
     }
 }
+#else
+extern "C" void ArrowDrawThunk();
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    "_ArrowDrawThunk:\n"
+    "    cmp byte ptr [_s_hideStageArrow], 0\n"
+    "    je 1f\n"
+    "    cmp dword ptr [ecx + 0x20], 5\n"
+    "    jne 1f\n"
+    "    cmp dword ptr [ecx + 0x40], 1\n"
+    "    jne 1f\n"
+    "    ret\n"
+    "1:  jmp dword ptr [_s_arrowDraw]\n"
+    ".att_syntax prefix\n"
+    );
+#endif
 
 // The stage-end message.
 //
@@ -128,10 +166,11 @@ static __declspec(naked) void ArrowDrawThunk() {
 // pushed, callee cleans) to move the thread on. With the switch on, for those three keys the
 // thunk skips the printing and does only that last step. The "you don't have enough" messages
 // (2911, 3753) are other keys and stay.
-static uintptr_t s_msgHandler = 0x004792B0;
-static uintptr_t s_msgAdvance = 0x00476E50;
-static uintptr_t s_scriptCommandVar = 0x006644CC;   // address of the pointer to the running command
+ASM_USED static uintptr_t s_msgHandler ASM_NAME("_s_msgHandler") = 0x004792B0;
+ASM_USED static uintptr_t s_msgAdvance ASM_NAME("_s_msgAdvance") = 0x00476E50;
+ASM_USED static uintptr_t s_scriptCommandVar ASM_NAME("_s_scriptCommandVar") = 0x006644CC;   // address of the pointer to the running command
 
+#ifdef _MSC_VER
 static __declspec(naked) void StageMessageThunk() {
     __asm {
         cmp byte ptr [s_hideStageArrow], 0
@@ -154,6 +193,31 @@ static __declspec(naked) void StageMessageThunk() {
         ret
     }
 }
+#else
+extern "C" void StageMessageThunk();
+__asm__(
+    ".text\n"
+    ".intel_syntax noprefix\n"
+    "_StageMessageThunk:\n"
+    "    cmp byte ptr [_s_hideStageArrow], 0\n"
+    "    je 1f\n"
+    "    mov eax, dword ptr [_s_scriptCommandVar]\n"
+    "    mov eax, dword ptr [eax]\n"
+    "    movzx eax, word ptr [eax + 8]\n"
+    "    cmp eax, 1989\n"
+    "    je 2f\n"
+    "    cmp eax, 2910\n"
+    "    je 2f\n"
+    "    cmp eax, 3752\n"
+    "    je 2f\n"
+    "1:  jmp dword ptr [_s_msgHandler]\n"
+    "2:  mov eax, dword ptr [_s_scriptCommandVar]\n"
+    "    push dword ptr [eax]\n"
+    "    call dword ptr [_s_msgAdvance]\n"
+    "    ret\n"
+    ".att_syntax prefix\n"
+    );
+#endif
 
 namespace {
 
@@ -259,6 +323,42 @@ bool InstallParts() {
     return true;
 }
 
+// The score pop (FIX-HUD-2, pm50 / feel4). The digits that zoom up and fade over a kill or a
+// payout are drawn outside the HUD pass, by the object code at 0x004B9424 (its pop objects:
+// font sprites from 0xA3, translucent, scaled by +0x34 and faded by +0x36), through the shared
+// screen-sprite routine FUN_004CBA50 that the HUD's markers and the front end also use. Laid
+// out on the game's top-down camera they are 2D quads that grow past the screen in 0.4 s; in
+// a street view they are not where the view shows the car. The call is pointed at a stub that
+// raises a flag and jumps on; the flag is taken by the one quad that routine draws.
+ASM_USED static volatile uint8_t s_scorePop ASM_NAME("_s_scorePop") = 0;
+constexpr uintptr_t kScorePopCall = 0x004B9424;
+constexpr uintptr_t kScreenSprite = 0x004CBA50;
+bool g_scorePopInstalled = false;
+
+bool InstallScorePop() {
+    const uint8_t* site = reinterpret_cast<const uint8_t*>(kScorePopCall);
+    int32_t rel = 0;
+    memcpy(&rel, site + 1, sizeof(rel));
+    if (site[0] != 0xE8 || kScorePopCall + 5 + static_cast<uintptr_t>(rel) != kScreenSprite) return false;
+    uint8_t* stub = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!stub) return false;
+    //   mov byte ptr [s_scorePop], 1     C6 05 <&s_scorePop> 01
+    //   jmp FUN_004CBA50                 E9 <rel32>
+    const uint32_t flag = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&s_scorePop));
+    stub[0] = 0xC6; stub[1] = 0x05; memcpy(stub + 2, &flag, 4); stub[6] = 1;
+    stub[7] = 0xE9;
+    const int32_t back = RelTo(reinterpret_cast<uintptr_t>(stub + 7), kScreenSprite);
+    memcpy(stub + 8, &back, 4);
+    FlushInstructionCache(GetCurrentProcess(), stub, 16);
+    uint8_t* patch = reinterpret_cast<uint8_t*>(kScorePopCall);
+    DWORD previous = 0;
+    if (!VirtualProtect(patch, 5, PAGE_EXECUTE_READWRITE, &previous)) return false;
+    const int32_t to = RelTo(kScorePopCall, reinterpret_cast<uintptr_t>(stub));
+    memcpy(patch + 1, &to, 4);
+    VirtualProtect(patch, 5, previous, &previous);
+    return true;
+}
+
 }  // namespace
 
 namespace gta2dx9 {
@@ -285,12 +385,21 @@ void HudPassInstall() {
     g_partsKnown = InstallParts();
     g_arrowHideInstalled = InstallArrowHide();
     g_messageHideInstalled = InstallMessageHide();
+    g_scorePopInstalled = InstallScorePop();
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    Log("hud pass: installed (%s; stage-end arrow switch %s, its message switch %s)",
+    Log("hud pass: installed (%s; stage-end arrow switch %s, its message switch %s, score pop %s)",
         g_partsKnown ? "parts told apart" : "parts not told apart - one HUD for placement",
         g_arrowHideInstalled ? "ready" : "unavailable",
-        g_messageHideInstalled ? "ready" : "unavailable");
+        g_messageHideInstalled ? "ready" : "unavailable",
+        g_scorePopInstalled ? "told apart" : "not told apart");
 }
+
+bool HudPassTakeScorePop() {
+    const bool pop = s_scorePop != 0;
+    s_scorePop = 0;
+    return pop;
+}
+void HudPassClearScorePop() { s_scorePop = 0; }
 
 bool HideStageArrow() { return s_hideStageArrow != 0; }
 void SetHideStageArrow(bool on) { s_hideStageArrow = on ? 1 : 0; }

@@ -47,6 +47,8 @@ enum LightSource : uint8_t {
     kLightSourceCarLamp,
     kLightSourceFlame,
     kLightSourceSiren,
+    kLightSourcePlayerFill,
+    kLightSourceWindow,       // FIX-REMIX-NIGHT-6: the room light behind a lit window tile (street views, night)
     kLightSourceCount
 };
 
@@ -110,6 +112,11 @@ struct RemixLightDesc {
     // rather than by position or proximity. Headlights use it so a car's beams
     // keep one handle for as long as the car exists, however far it drives.
     uint64_t explicitId = 0;
+
+    // LIGHTING-V1: the key its own dusk/dawn switching time is drawn from (DaylightGateFactorKeyed). A map lamp's
+    // placement key, shared by the lamp, its lantern glow, its pool and its far-lamp stand-in, so they switch as one.
+    // 0: taken from the light's position (a static game light) or its tracked identity.
+    uint64_t stagger = 0;
 };
 
 // A user's per-light edits, persisted to gta2dx9_lights.ini beside the game.
@@ -143,6 +150,7 @@ struct RemixTrackedLight {
     unsigned updates = 0;
     uint32_t lastSeenFrame = 0;
     uint32_t firstFrame = 0;
+    float gateApplied = -1.0f;   // LIGHTING-V1: its own daylight factor as last sent to Remix
 };
 
 // What to do with one kind of the game's own lights.
@@ -192,6 +200,14 @@ struct RemixLightSettings {
     // desaturating does not also darken. 1 leaves the game's colours alone.
     float saturation = 1.0f;
 
+    // Wide coloured map lights (FIX-REMIX-2, pt-remix-industrial-night-mono-colour-
+    // and-black): Industrial lights its yards and plazas with saturated map lights of
+    // 3-8 tiles' reach (#008000, #0080FF, #80FFFF); in the classic view they only tint
+    // nearby sprites, but a path tracer floods a whole plaza in one hue. A saturated
+    // (neon-class) map light reaching wideNeonRadius tiles or more is lit as warm
+    // white at its own luminance; smaller neon keeps its colour, locally. 0 = off.
+    float wideNeonRadius = 3.0f;
+
     // Physical size of the emitting sphere in world units (1 unit = 1 map tile).
     // NOT the game's radius: that is the light's reach, and using it here would
     // put a glowing ball the width of the street around every lamp.
@@ -206,6 +222,21 @@ struct RemixLightSettings {
     bool  ambientFill = false;
     float ambientFillScale = 1.0f;
 
+    // FIX-REMIX-NIGHT-2: the night sky's light from above. After dusk nothing lit an
+    // up-facing surface but a near-black night sky (rtx.atmosphere.nightSkyBrightness), so
+    // roofs, lids and the tops of props went pitch black, in the classic view and the street
+    // views alike, where GTA2 lit every face with its constant ambient. A soft, cool distant
+    // light straight down (60 degrees across) stands in, faded in by the street lamps' clock
+    // (0 by day): radiance per channel of the moonlit sky. 0 = off. [lights] NightSkyFill.
+    float nightSkyFill = 0.06f;
+    // FIX-REMIX-NIGHT-3: the same fill rises through the dusk, from the sun this many degrees above
+    // the horizon (0 by day) to the night's level at sunset, so props and shaded faces are not black
+    // cut-outs at 17:00. 0 = the fill by the lamps' clock only. [lights] DuskFillDegrees.
+    float duskFillDeg = 25.0f;
+    // FIX-REMIX-NIGHT-4: a warm grey fill from above while the sun is up, street views only: the bounce off
+    // sunlit surfaces that keeps shade from going cobalt under the 3x sky. 0 = off. [lights] DayBounceFill.
+    float dayBounceFill = 0.4f;
+
     // Softness of the headlight cone edge, 0 is a hard rim.
     float coneSoftness = 0.35f;
 
@@ -217,6 +248,14 @@ struct RemixLightSettings {
     // whole tile spreads them into a softer pool. Capped below anything over
     // the lamp, so it never ends up inside an overpass.
     float buriedLift = 1.0f;
+
+    // FIX-REMIX-NIGHT (pt-remix-night-facades-glow-brighter-than-lamp-lit-street): the pool under a
+    // lamp-post's dish (FitLampsToPosts) shines down in a cone of this half-angle, in degrees, like a
+    // street luminaire's cut-off optic, instead of in every direction. As a bare sphere at 4x a lamp's
+    // power, with posts every few tiles and many stood against a wall, it lit the facades up to the
+    // eaves as hard as the road and the night came out as one even warm wash, the walls brightest.
+    // 0 = the old sphere.
+    float poolConeDeg = 50.0f;   // LIGHTING-V1: 70 laid one lamp's pool across the whole plaza (7 blocks at 2.6 high); 50 keeps a pool with dark gaps
 };
 
 void LightsInit(const char* overridePath);
@@ -250,6 +289,23 @@ void LightsSetGround(const GroundSampler* ground);
 // redefines every light so each is lifted from the floors it now has.
 void LightsSetMapLights(const std::vector<uint16_t>& xyz);
 
+// The map's lamps with their colour, reach and intensity, straight from the
+// LGHT chunk (16 bytes each), for the street views. GTA2 lists a lamp only while
+// it is inside the top-down window it draws, so from the ground a street was lit
+// for a dozen blocks and dark beyond. Blinking lamps (an on/off time) are left to
+// the game, which lists them when they are on.
+void LightsSetMapLightRecords(const std::vector<uint8_t>& lght);
+
+// Submits the map's lamps within `radius` tiles of `eye` (renderer world
+// space) that the game did not list this frame, nearest first up to `cap`, as
+// this frame's extra lights. Call after LightsBeginExtra and before
+// LightsReconcile; the classic view needs none of it. `weight` (0..1) scales their
+// intensity: the view transition's blend, so they fade in as the camera comes down
+// from the classic view and out as it goes back up, instead of 100-odd lights
+// switching on or off in the frame V is pressed (REMIX-3D-PARITY).
+void LightsSubmitMapLampsNear(const float* eye, float radius, int cap, float weight = 1.0f);
+int LightsFarLampsLastFrame();
+
 // gbh_SetAmbient, in the game's own 0..1 scale.
 void LightsSetAmbient(float ambient);
 
@@ -279,6 +335,10 @@ void LightsDraw();
 // --- Menu support ---
 
 const std::vector<RemixTrackedLight>& LightsTracked();
+
+// LIGHTING-V1: a tracked game light's dusk/dawn share now (its class gate, at its own staggered time);
+// -1 for a light no daylight gate applies to (another source, an ungated class). Both renderers read it, so a lamp comes on at the same minute in either.
+float LightsTrackedDaylight(const RemixTrackedLight& t);
 float LightsAmbient();
 const char* LightsScene();
 

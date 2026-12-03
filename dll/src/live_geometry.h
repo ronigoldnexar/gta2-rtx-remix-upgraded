@@ -27,6 +27,7 @@
 
 #include "../../src/camera.h"
 #include "../../src/math3d.h"
+#include "car_bodies.h"
 #include "ground.h"
 
 namespace gta2dx9 {
@@ -39,6 +40,9 @@ namespace gta2dx9 {
 // sprite can ever be pushed off the ground. Sprites are rebuilt from the game's
 // stream every frame, so a change takes effect on the next one.
 constexpr float kDefaultSpriteLift = 0.075f;
+
+// WEATHER-V2: wetness level 0-3 for the car bodies under Remix (0 = dry materials exactly).
+void SetCarWetLevel(int level);
 
 void SetSpriteLift(float blocks);
 
@@ -70,6 +74,127 @@ enum GhostSwitch {
     kGhostSwitchCount
 };
 void SetGhostSwitch(int which, bool on);
+
+// The chase and first-person views (see view_modes.h).
+//
+// Up to two game objects whose sprites are not drawn at all this frame: the
+// player's own pedestrian and his car, from his own eyes. Null clears one.
+void SetHiddenObjects(const void* first, const void* second);
+// AUTO-DRIVE / BADAS: the next Draw calls are the safety model's dashcam (a secondary pass): per-frame state kept as the
+// main pass left it, only what is within farBlocks ahead (figures and props within nearBlocks), never `hideObject` (the
+// player's car sprite object; nullptr: drawn). See g_pass in live_geometry.cpp.
+void LiveSetSecondaryPass(bool on, const void* hideObject, float farBlocks, float nearBlocks);
+bool LiveSecondaryPass();
+// REMIX-3D-QUALITY: while on, the first of the hidden objects (the player, from his
+// own eyes) is not dropped but drawn as his figure with textures Remix keeps out of
+// primary rays (rtx.playerModelTextures): no body in the picture, a shadow on the
+// street as his sprite casts in the classic view. Only meaningful under Remix with
+// the figures and models on; world_view decides.
+void SetOwnFigureShadowOnly(bool on);
+bool OwnFigureShadowOnly();
+// [remix] own_shadow_first_person (default on): whether world_view may turn it on.
+void SetOwnFigureShadowAllowed(bool allowed);
+bool OwnFigureShadowAllowed();
+// The player's own pedestrian sprite object (null when not located), so he
+// keeps one look rather than one hashed from his address.
+void SetPlayerObject(const void* object);
+// FIX-FP (pm7-fp-own-head-and-shoulder): the player's ped structure as the locator found it. A
+// pedestrian sprite whose owner chain leads to this ped is his, whichever sprite object the game
+// draws him with (after a BUSTED release the located sprite was not the one drawn, and from his
+// own eyes his body was drawn as a stranger's across a third of the view).
+void SetPlayerPed(const void* ped);
+// The weapon the player holds, as the game numbers them (see PedWeapon in
+// live_geometry.cpp: 1 pistol .. 10 flamethrower), -1 when not known. Read
+// off the player's ped by world_view each frame; drives the figure's stance,
+// the model in its hand and the first-person view model.
+void SetPlayerWeapon(int weapon, int ammo);
+int PlayerWeapon();
+const char* WeaponName(int weapon);
+// Submits the muzzle-flash lights of the last frame's shots to the invented
+// light list; call after SyntheticLightsUpdate and before LightsReconcile.
+void ShotLightsSubmit();
+// Flame sprites the last frame showed (world x, y, z and the car shell they sit on),
+// so the player log line can say whether his car is burning.
+struct FireSpotPublic { float x, y, z; const void* car; bool onCar = false; };   // onCar: a burning car's flame (FIX-FIGURE-9)
+extern std::vector<FireSpotPublic> g_fireSpotsLast;
+int FireSpotsNear(float x, float z, float radius, const void* carShell);
+// Where the player stands this frame (renderer coordinates), for keeping the
+// rule-placed street furniture out from under his feet; valid=false clears it.
+void SetPlayerPosition(float x, float y, float z, bool valid);
+// FIX-FX-2 (fire-fx 3d): the player's own car is on fire (the game's car-fire stage) and the
+// view is first person: flames are emitted at the bonnet edge, which the cab shows (renderer
+// coordinates; dirX/dirZ the car's heading). on=false clears it.
+void SetOwnCarFire(bool on, float x, float y, float z, float dirX, float dirZ, int stage);
+// Whether he is in a vehicle (the Remix night fill goes over the roof, not inside the cab).
+void SetPlayerInVehicle(bool in);
+// A street prop's footprint on the ground, for the camera's clearance queries.
+struct PropFootprint { float x, y, z, radius, height; };
+// Per style tile: 1 when the tile is grass, for the park trees of the street
+// views (set at level load from the style's artwork).
+void SetGrassTiles(const std::vector<uint8_t>& grass);
+// The map's own elevated rail cells (x, map y, lid level, 1 = runs along x) and
+// its bus-stop zone cells (x, map y), found at level load for the street views'
+// track girders and shelters. See world_view.cpp.
+struct EnvCell { int x, y, level, alongX; };
+void SetEnvCells(const std::vector<EnvCell>& rail, const std::vector<EnvCell>& busStops);
+// True when a point lies more than `margin` behind the camera's plane this
+// frame (set at the top of LiveGeometry::Draw): what the ground views need not
+// draw at all.
+bool BehindView(float x, float y, float z, float margin);
+// FIX-PROPS-3: the street props' and map objects' lighting (the world's sun and ambient,
+// world_view.cpp DrawSkyAndShading; plain renderer only, not under Remix nor with
+// GTA2DX9_PROP_LIGHT=0). Begin returns false and changes nothing when the props are
+// drawn unlit; End undoes what Begin set. With `glass`, a sun highlight too (the
+// translucent passes: shelter and booth panes).
+bool PropLightingBegin(IDirect3DDevice9* device, bool glass = false);
+void PropLightingEnd(IDirect3DDevice9* device);
+// True when a sphere (world units, the renderer's frame) lies wholly outside the
+// current view frustum's four side planes (PERF-2: props, map objects and people
+// outside the picture are not drawn; they were drawn whenever they were in front).
+bool OutsideViewFrustum(float x, float y, float z, float radius);
+// QB-6 (aim reticle and hit markers, hud3d.cpp): the people the street views drew this
+// frame (renderer coordinates, the sprite's origin; the game's health word, -1 unread),
+// and the projection of a world point with the camera of the last Draw, as a fraction of
+// the window (0..1 across and down); false behind the eye or before the first frame.
+struct AimPed { uintptr_t object; float x, y, z; int health; bool corpse; };
+const std::vector<AimPed>& LiveAimPeds();
+uint32_t LiveAimPedsFrame();   // the draw frame the list belongs to (bumped by every Draw)
+uint32_t LiveDrawFrame();
+bool LiveWorldToScreen(float x, float y, float z, float* sx, float* sy);
+// FIX-CAMERA-2 (feel7-third-chase-camera-inside-car-or-wreck-body): every car and wreck the
+// street views drew last frame, as its footprint on the road (four corners, renderer x/z,
+// in order round the quad) and its height span, for the chase camera's obstacle test.
+// `object` is the car's sprite object (PlayerState::vehicleSprite for the one he drives).
+struct CameraCar { float x[4], z[4], y0, y1; uintptr_t object; };
+const std::vector<CameraCar>& LiveCameraCars();
+bool NearestFigureSpot(float x, float y, float z, float skipX, float skipZ, float* sx, float* sy, float* sz, float* distance);
+// Pedestrians on their feet are stood up as billboards facing the camera, for
+// a camera that is not above them. Off draws them flat on the road as always.
+// FIX-PERF-VSWITCH: the next classic frame's sprites also issued unseen under the street fog (once).
+void LiveGeometryGhostSprites();
+void SetUprightPeds(bool on);
+// Lamps on the 3D car bodies: 0 none, 1 when dark (plus brake lamps), 2 always.
+void SetCarLamps(int mode);
+// FIX-FX-5: [devtools] remix_flat_lamps=1 lays the game's lamp-delta quads flat under a 3D car model under Remix again (the old white squares on the road); 0 (default) leaves them out in the street views.
+void SetRemixFlatLamps(int on);
+// FIX-FX-5: [devtools] remix_game_specks=1 draws the game's tiny (< 0.06 block) smoke puffs in the street views under Remix again (the dotted bead columns); 0 (default) leaves them out.
+void SetRemixGameSpecks(int on);
+// Street views, plain renderer: the soft contact shadow under cars, peds and props, percent opacity (0 off).
+void SetContactShadows(int percent);
+// Each drawn tyre's own dark contact patch under it, over the car's soft one (1 on, 0 off).
+void SetTyreShadows(int on);
+bool UprightPeds();
+// ... and, instead of a billboard, a small three-dimensional figure that walks:
+// head, body, arms and legs, the limbs swinging with the pedestrian's speed.
+// GTA2 has no side-on artwork for people, so from the ground this is the
+// closest thing to a person the game's own data allows.
+void SetPedFigures(bool on);
+bool PedFigures();
+// ... and imported models in place of both. See model_store.h.
+void SetGroundModels(bool on);
+// VREG-MAILBOX: the facade kit's depth at street level (0: no kit); props against a building keep clear of it.
+void SetWallPropClearance(float depth);
+bool GroundModels();
 
 // How high above the ground a pedestrian is held while he climbs into or out of a car, as a
 // fraction of the car's roof height. The car's body hides whatever of him is higher than its
@@ -232,6 +357,9 @@ constexpr bool kDefaultCarBodies = true;
 constexpr float kDefaultCarBodyHeight = 0.10f;
 constexpr float kDefaultCarBodyInset = 0.12f;
 void SetCarBodies(bool on);
+// Cars in the ground views as 3D bodies (hand-made models or bodies built from
+// their sprites; car_bodies.h) instead of their sprite domes. [renderer] car_models3d.
+void SetCarModels3d(bool on);
 bool CarBodies();
 void SetCarBodyHeight(float blocks);
 float CarBodyHeight();
@@ -333,12 +461,18 @@ struct FireSettings {
     float scorchSize = 1.0f;      // against the size of the blast
 };
 FireSettings& FireEffects();
+// CROWD: [crowd] variety / look_at / look_range (people's own clothes and builds,
+// heads that follow the player, glances); GTA2DX9_CROWD=0 turns them off.
+void CrowdLoad(const char* iniPath);
 // Reads and writes the [fire] section of the renderer's ini.
 void FireEffectsLoad(const char* iniPath);
 bool FireEffectsSave();
 // How strongly dents show on a car with hand-made artwork: 0 draws none, 1 is the
 // full change the game's damage art makes, the default is a little under that.
 void SetCarDamage(float strength);
+// FIX-PERF-6: seconds a derived car copy may sit off screen before its buffers go back ([renderer] car_copy_idle_seconds).
+void SetCarCopyIdleSeconds(int seconds);
+void SetCarCopyBudget(int mb, int seconds);   // CARS-V3 residency: [renderer] car_copy_budget_mb, car_copy_evict_seconds
 
 // One lamp delta of one car sprite, set when a district's style is loaded: its
 // pixels cropped to the rectangle they cover (alpha 0 where the delta paints
@@ -467,6 +601,13 @@ private:
         // A car's flat body, left out when its dome is drawn from hand-made
         // artwork, which would otherwise have the low-resolution sprite under it.
         bool hidden = false;
+        // REMIX-3D-QUALITY: the player's own sprite in first person under Remix: never
+        // drawn, only kept so his figure is drawn with the player-model textures
+        // (unseen by the eye, in the shadows). See SetOwnFigureShadowOnly.
+        bool shadowOnly = false;
+        // FIX-FP-ENTRY: his own, from his eyes on the plain renderer: kept only so his boarding
+        // plan runs (the first-person eye rides it into and out of a car); never drawn.
+        bool planOnly = false;
         // A pedestrian on his feet: lifted clear of a car he is over. See Draw.
         bool pedestrian = false;
         // ... that is, or just was, getting into or out of a car: left where it is.
@@ -477,6 +618,22 @@ private:
         bool climbing = false;
         // A pedestrian lying on the road, dead or knocked down. Hidden under a car; see Draw.
         bool corpse = false;
+        // The pedestrian's animation frame (the style sprite number within the ped
+        // base) and the game's state words, for the figure's own clips. See DrawPedFigures.
+        unsigned pedFrame = 0;
+        int32_t pedState = -1, pedSub = 0, pedPending = 0;
+        int32_t pedId = -1;   // IDENTITY-SYSTEM: the game's ped id (Ped +0x200), the identity record's seed
+        // What last hurt him (game::kPedDamageCause: 1 car, 3 run over, 4 explosion, ...),
+        // for the death pose; 0 unknown.
+        int32_t pedCause = 0;
+        // His health word (ped+0x216, int16; -1 unread): a drop with a puncher beside him is the
+        // game's own "that punch landed" (ACTIONS-3D-4).
+        int32_t pedHealth = -1;
+        // The weapon in his hands: its ammunition and reload timer (the weapon
+        // object's +0 and +2), -1 with none. A drop in the one or a restart of the
+        // other is a shot, whatever the frames say (state 7 is also just standing armed).
+        int32_t pedAmmo = -1, pedReload = -1;
+        uintptr_t pedWeaponObject = 0;
         // Drawn through the screen-space layer, over everything, while he boards a car.
         bool boardUi = false;
         // Not drawn: a pedestrian over his car as he gets in or out. See Draw.
@@ -487,6 +644,13 @@ private:
         // The game object this quad belongs to (0: unknown); only used to follow one thing from frame
         // to frame in the flicker diagnostic.
         uintptr_t object = 0;
+        // A map object (cone, bin, phone box...) drawn as this model instead of
+        // its flat sprite in the street-level views. See map_objects.h.
+        const struct Model* objectModel = nullptr;
+        // FIX-FX-2 (pm10): the game's draw flags (0x200 additive, 0x100/0x80 blended by the
+        // vertex alpha, 0x2000 vertex colour) and the first vertex's diffuse.
+        unsigned gameFlags = 0;
+        uint32_t gameDiffuse = 0xFFFFFFFFu;
     };
 public:
     using SpriteType = Sprite;   // for the skid memory in live_geometry.cpp
@@ -494,6 +658,278 @@ private:
 
     // The lamps of the car drawn last, as quads of their own on its body.
     void AddCarLamps(const Sprite& body);
+
+    // The walking figures, one per pedestrian sprite on his feet. See SetPedFigures.
+    void DrawPedFigures(IDirect3DDevice9* device);
+    // A car drawn as an imported model this frame, in place of its dome.
+    struct CarModelUse {
+        const struct Model* model;
+        gta2::Mat4 placement;
+        uintptr_t object;
+    };
+    std::vector<CarModelUse> carModels_;
+    std::vector<std::pair<uintptr_t, float>> carSeenPrev_, carSeenNow_;   // (object, distance from the eye)   // car objects with a body last frame / this frame, for the pop log
+    int carPops_ = 0, carPopsNear_ = 0; float carPopDist_ = 0.0f;
+    std::vector<PropFootprint> propFootprints_;   // the props drawn last frame, see DrawProps
+    // pm-no-contact-shadows (FIX-FIGURE-2): each car's footprint on the ground this frame
+    // (four corners x/z, the ground's y), for DrawContactShadows.
+    struct ContactCar { float x[4], z[4], y; bool own; const void* object = nullptr; };
+    std::vector<ContactCar> contactCars_;
+    std::vector<PropFootprint> contactProps_;   // the placed props' footprints, centred on the model (DrawProps)
+    void DrawContactShadows(IDirect3DDevice9* device);
+public:
+    const std::vector<PropFootprint>& PlacedProps() const { return propFootprints_; }
+private:
+    void DrawCarModels(IDirect3DDevice9* device);
+    // Cars built from their own sprites this frame, in place of their domes. See car_bodies.h.
+    std::vector<CarBodyUse> carBodies_;
+    gta2::Vec3 lastEye_{0.0f, 0.0f, 0.0f};   // where the camera was last frame, for the cars' distance
+    // Street furniture and plants placed by rule from the map, around the camera.
+    void DrawProps(IDirect3DDevice9* device, const gta2::Vec3& eye);
+    struct PedTrack {
+        float x = 0.0f, z = 0.0f;   // where the game had him last frame
+        float speed = 0.0f;     // blocks a second, eased, from the game's positions
+        float phase = 0.0f;     // walk cycle, radians (the box figures)
+        float faceX = 0.0f, faceZ = 1.0f;   // the way the game moves him
+        unsigned frame = 0;
+        // The drawn figure: the game moves people in jumps and turns them on the
+        // spot, so what is drawn follows a little behind, turns at a human rate
+        // and plays its cycles from the ground it actually covers.
+        bool placed = false;
+        float dx = 0.0f, dz = 0.0f;         // drawn position
+        // FIX-FIGURE-5 feel18: how far the drawn pose's lowest sole was above the floor (blocks,
+        // eased), taken off the figure so a planted foot stands on the ground; and where the
+        // figure was last drawn (its contact shadow goes there, not under the game's position).
+        float soleDrop = 0.0f;
+        float shadowX = 0.0f, shadowY = 0.0f, shadowZ = 0.0f;
+        unsigned shadowFrame = 0;
+        float vx = 0.0f, vz = 0.0f;         // its velocity (critically damped spring)
+        float drawnSpeed = 0.0f;            // blocks a second, from the drawn motion
+        float heading = 0.0f;               // drawn heading, radians, atan2(x, z)
+        float turnRate = 0.0f;              // radians a second, eased (for the lean)
+        float cycle = 0.0f;                 // walk/run cycle position, 0..1
+        float walkWeight = 0.0f;            // 0 idle .. 1 walking, eased
+        float runWeight = 0.0f;             // 0 walking .. 1 running, eased
+        int idleVariant = 0;                // which idle clip he has
+        float idleOffset = 0.0f, idleRate = 1.0f;
+        // CROWD: where his head is turned (radians off his torso, eased), the
+        // glance he is holding (its turn and the frame it ends) and the frame of
+        // the next one; whether he is looking at the player now (for the log).
+        float headYaw = 0.0f, glanceYaw = 0.0f;
+        uint32_t glanceUntil = 0, nextGlance = 0;
+        bool lookingAtPlayer = false;
+        // The game's other states, as one action clip layered over the walk/idle:
+        // 0 none, 1 punch, 2 aim, 3 hands up, 4 fall (held lying), 5 getting into a
+        // car, 6 getting out, 7 a stagger. See PedActionFor in DrawPedFigures.
+        int action = 0;
+        uint32_t shotFrame = 0;   // the last frame a flash or bullet was seen beside him
+        // Shooting: the weapon he holds (a PedWeapon, 0 unknown; the player's from
+        // the game, a stranger's from his frames and the effects beside him), the
+        // frame of his last shot (the recoil kick and muzzle glow run from it) and
+        // the torso twist (radians) of an aim carried off the line of his walk.
+        int weapon = 0;
+        uint32_t muzzleFrame = 0;
+        float twist = 0.0f;
+        float muzzleX = 0.0f, muzzleY = 0.0f, muzzleZ = 0.0f;   // where his muzzle was last drawn
+        float actionTime = 0.0f;            // seconds into the clip
+        float actionWeight = 0.0f;          // 0 locomotion .. 1 the action, eased
+        bool actionReverse = false;         // getting up: the fall played backwards
+        unsigned lastPedFrame = 0;          // his sprite frame last time, to see a cycle restart
+        int lastLoggedAction = 0;           // for the GTA2DX9_LOG_PED_FRAMES log
+        // Actions beyond the stances (see PedActionFor and DrawPedFigures):
+        int lieClip = 0;                    // which lying clip action 4 plays: 0 fall, 1 fall_front, 2 runover, 3 blown, 4 burnt
+        uint32_t aimUntil = 0;              // the stance is held to this frame after the last attack or shot
+        int32_t lastState = -1;             // his state word last frame (the throw on the attack's rising edge)
+        int burnFrames = 0;                 // consecutive frames with the game's fire on him
+        uint32_t burnSeen = 0;              // the last frame he burned (a death soon after it is burnt)
+        uint32_t waterFrame = 0;            // the frame he went into the water (the drowning sinks him)
+        int32_t lastAmmo = -1, lastReload = -1;   // his weapon's words last frame (a shot: see Sprite::pedAmmo)
+        uintptr_t lastWeaponObject = 0;
+        // QB-29 reloading (kReloads in live_geometry.cpp): the shots since the last
+        // reload, the frame of the last, the frame a reload began (0 none), the clip
+        // time last frame (its drop/insert events fire as it is crossed), and the
+        // long gun's line in the right hand's frame, taken while both hands hold it,
+        // which keeps it in the right hand while the left fetches a magazine.
+        int magShots = 0;
+        uint32_t magLastShot = 0, reloadStart = 0;
+        int spentWeapon = 0; uint32_t spentUntil = 0; double spentUntilSec = 0.0;   // FIX-FIGURE-19: wall-clock cap   // FIX-FIGURE-13 (pfl51): the gun the last round left, still drawn to this frame
+        float reloadPrevT = -1.0f;
+        float gripLocal[3] = {0.0f, 0.0f, 1.0f};
+        bool gripValid = false;
+        // Level of detail: his rank by distance from the eye last frame (the
+        // nearest eight are posed every frame), and the pose values held for
+        // the frames in between when he is further off.
+        float eyeD2 = 1e9f;
+        int rank = 0;
+        unsigned lodFrame = 0;
+        float lodU = 0.0f, lodIdleT = 0.0f, lodWalkW = 0.0f, lodRunW = 0.0f, lodActT = 0.0f, lodActW = 0.0f;
+        // ACTIONS-3D-4: locomotion from the figure's own drawn motion. Where it was
+        // drawn last frame (the legs step by the ground between the two, signed
+        // along the legs' heading, so a push back steps back), whether it counts as
+        // moving (with hysteresis), the sprint weight over the run, the turn-on-the-
+        // spot cycle and weight, and the settle: after he stops, the cycle runs on to
+        // the next phase where the feet pass each other before the idle takes over.
+        float lastPX = 0.0f, lastPZ = 0.0f;
+        bool havePrev = false;
+        float legSpeed = 0.0f;              // blocks a second of the drawn figure, eased (0.1 s)
+        float stepFwd = 0.0f;               // this frame's drawn ground along the legs' heading, signed
+        bool moveOn = false;
+        float sprintWeight = 0.0f;
+        float turnCycle = 0.0f, turnWeight = 0.0f;
+        // FIX-FIGURE-10 pfl31: standing, the legs hold a planted heading while the torso turns
+        // (the twist), and catch up in quarter-cycle steps of turn_step (one foot lifts, swings
+        // round, sets down): a turn on the spot pivots in steps, not on a turntable.
+        bool plantOn = false;
+        float plantYaw = 0.0f;              // the planted legs' heading
+        float plantStepT = -1.0f;           // seconds into the current step, -1 none
+        float plantFrom = 0.0f, plantTo = 0.0f, plantBase = 0.0f, plantRest = 0.0f;
+        int plantFoot = 0;                  // the foot of the next step (0: phase 0-0.5, 1: 0.5-1)
+        float plantDur = 0.24f;             // this step's length (s): shorter for a faster turn
+        float pivX = 0.0f, pivZ = 0.0f;     // the root's shift that keeps the planted foot put while the legs pivot
+        bool footHave = false;              // the planted foot measured this step (posed, in the world):
+        float footTX = 0.0f, footTZ = 0.0f, footMX = 0.0f, footMZ = 0.0f, footRX = 0.0f, footRZ = 0.0f, footYaw = 0.0f;   // where it was set down, last seen, the root then
+        float settleTo = -1.0f;
+        float lodSprintW = 0.0f, lodTurnW = 0.0f, lodTurnT = 0.0f;
+        // Fists: which hand the current swing throws (false: the right cross,
+        // true: the left jab) and the frame of the last swing frame, so a swing
+        // within a second of the last one continues the combo.
+        bool punchAlt = false;
+        uint32_t lastPunchFrame = 0;
+        float lastPunchT = 0.0f;
+        // Taking a punch: when, from which side (0 a right cross: the head turns
+        // to his right; 1 a jab), and the stagger offset of the drawn figure along
+        // the blow (eased out and back, the legs step it).
+        uint32_t hitFrame = 0;
+        int32_t lastHealth = -1;
+        int hitSide = 0;   // QB-16: 2-5 shot from his front, back, left, right
+        float hitDirX = 0.0f, hitDirZ = 0.0f;
+        float hitPush = 0.07f;   // the stagger's reach (QB-16: by the gun)
+        // FIX-FIGURE-11 (pfl38): brushed by a moving car's drawn body the game did not knock down: when and
+        // by which car (one reaction per car per second).
+        uint32_t brushFrame = 0;
+        uintptr_t brushCar = 0;
+        uint32_t sepShove = 0;   // FIX-KNOCKDOWN-4: the frame the brushing car last shoved her figure out of its body
+        bool brushShy = false;   // FIX-KNOCKDOWN-4 (pfl38): that reaction was a near miss's shy (a brush may follow)
+        float brushPrevX = 0.0f, brushPrevZ = 0.0f;   // his game point last frame (a figure moving with the car is in it)
+        uint32_t brushPrevFrame = 0;
+        float staggerX = 0.0f, staggerZ = 0.0f;
+        // FIX-KNOCKDOWN (owner item 1): a car or a blast knocks him down; the game stands the player up
+        // again 0.37 s later, mid-fall. The drawn knock-down runs to its end instead: impact, fall and
+        // landing (the ragdoll), a beat lying down, the get-up (the lying clip that matches how the
+        // ragdoll lies, turned and placed onto it), then the walk. kdSecs: time since the impact;
+        // kdGameUp: the game has stood him up (his anchor is pinned there, the ragdoll no longer follows
+        // the game); kdOX/Z: the figure's draw offset onto where the body lies, held through the get-up,
+        // then walked off.
+        bool kd = false, kdGameUp = false, kdAlign = false, kdRising = false;
+        float kdSecs = 0.0f, kdSettledAt = -1.0f, kdOX = 0.0f, kdOZ = 0.0f, kdAnchorX = 0.0f, kdAnchorZ = 0.0f;
+        float kdRiseLen = 0.0f, kdHeadX = 0.0f, kdHeadY = 0.0f, kdHeadZ = 0.0f;
+        bool kdFaceUp = true, kdRolled = false;
+        int kdRolls = 0;
+        float kdRollAt = -1.0f, kdChestUp = 1.0f;
+        const void* kdModel = nullptr;   // the avatar drawn last frame and its signed horizontal scale (the get-up's placing)
+        float kdScaleS = 0.0f;
+        bool kdMirror = false;   // FIX-FIGURE-17 (fig4): the figure was drawn mirrored in x (right-handed)
+        // FIX-KNOCKDOWN-3 (pf3): where the get-up is drawn, pinned in the world while it plays (the game runs an
+        // NPC on meanwhile: a held offset slid the rising figure along at the game's pace, a skate).
+        bool kdRisePinned = false;
+        uint32_t guLogTill = 0;
+        // FIX-GETUP: the get-up being played (model_store ModelGetUpClip, for the avatar guModel): its facts, its pace,
+        // the figure's offset onto where he lay for a get-up outside the full knock-down (kd: kdOX/Z), pinned in the
+        // world while it plays and walked off after; and the rising pose a fall-again starts from (guFromK 1 -> 0).
+        const void* guClip = nullptr;
+        const void* guModel = nullptr;
+        const void* guInfo = nullptr;
+        float guRate = 1.0f, guOX = 0.0f, guOZ = 0.0f, guPinX = 0.0f, guPinZ = 0.0f;
+        float catchV = 0.0f;
+        uint32_t kdAgainFrame = 0, risePelFrame = 0;   // MOTION-QA-10: struck again while rising; the rising pelvis drawn
+        bool guFlee = false;   // MOTION-QA-11: the game ran him off while he rises (punched): the rise scrambles
+        float risePelX = 0.0f, risePelZ = 0.0f;   // MOTION-QA-3: the walk-off's closing speed (blocks/s), built up from rest
+        bool guOff = false, guPinned = false;
+        const void* guFromClip = nullptr;
+        float guFromT = 0.0f, guFromK = 0.0f;   // FIX-GETUP: the per-frame trace runs until this frame (GTA2DX9_LOG_GETUP)
+        float kdPinX = 0.0f, kdPinZ = 0.0f;
+        // FIX-FIGURE-6 (pm24 gang interpenetrating, pm3 ped inside a parked car): a draw-only offset
+        // that keeps the figure out of its neighbours' bodies and out of car bodies, eased; the
+        // car it is being kept out of and the side chosen on the way in (no flip at the middle).
+        float sepX = 0.0f, sepZ = 0.0f;
+        uintptr_t sepCar = 0;
+        int sepAxis = 0;      // 0: across the car (out of a flank), 1: along it (out of an end)
+        float sepSign = 1.0f;
+        float sepDrawnX = 0.0f, sepDrawnZ = 0.0f;   // FIX-FIGURE-7: where it was drawn last (the others separate from this)
+        bool sepMovableLast = false;                // FIX-FIGURE-16 (pm24): whether the separation moved it last frame
+        uint32_t sepSeenFrame = 0;
+        // FIX-ACTIONS-3 (pfl15): a punch that knocked him down (the game sets the knock-down in the
+        // frame the health drops): the blow's reaction first (punchDownFrame), then the fall onto his
+        // back away from the puncher, the stagger held while he lies (downHold, eased out as he rises).
+        uint32_t punchDownFrame = 0;
+        float punchByX = 0.0f, punchByZ = 0.0f;
+        bool hitByPlayer = false;   // FIX-FIGURE-18: the last blow was the player's fist
+        float fpKbX = 0.0f, fpKbZ = 0.0f;   // FIX-FIGURE-18: the drawn knock-back ahead of the first-person eye
+        float downHold = 0.0f;
+        // FIX-ACTIONS-3: the puncher's mark (a figure in reach in front of him), for the turn onto it.
+        bool punchAim = false;
+        float punchAimX = 0.0f, punchAimZ = 0.0f;
+        uintptr_t punchAimObj = 0;   // kept through the combo while he stays in reach (no swap mid-swing)
+        // FIX-ACTIONS-3: the thrown driver's drawn spot held off the game's (outside the car's body,
+        // where he landed) while he lies; eased back onto the game's spot once he is up.
+        float jackRestX = 0.0f, jackRestZ = 0.0f;
+        bool jackRest = false;
+        float jackRestW = 0.0f;
+        // Getting into / out of a car: the car's middle (the heading faces it on
+        // the way in and away from it on the way out) and when the state began.
+        bool carKnown = false;
+        float carX = 0.0f, carZ = 0.0f;
+        uint32_t carStateFrame = 0;
+        int32_t carState = -1;
+        bool grabLeft = false;              // running beside a moving car: it is on his left
+        // QB-14 jacking: boarding a car with a driver at the wheel (jack_pull for the
+        // enter_car layer); the driver thrown out of it (lying clip 5, "jacked") and when.
+        bool jacking = false;
+        // FIX-JACK-SEAT: the boarding plan's clock rate this frame (it catches up once the game has him
+        // in) and whether it holds him at the yanked door (jack_pull tugs meanwhile), seconds of the tug
+        float boardRate = 1.0f;
+        bool boardHeld = false;
+        float tugT = 0.0f;
+        bool jacked = false;
+        uint32_t jackFrame = 0;
+        float jackCarX = 0.0f, jackCarZ = 0.0f;   // FIX-JACK-SEAT: the jacked car's spot at the throw (his way out of it)
+        float carSpeed = 0.0f;              // that car's own pace, blocks a second, eased: moving or parked
+        uint32_t carSeenFrame = 0;
+        // The clip an action ended on and where, faded out over the locomotion
+        // instead of dropped in one frame (ends of punches, exits, hits).
+        const void* fadeClip = nullptr;
+        float fadeT = 0.0f;
+        // QB-20/21/39: the mocap transitions over the cycle (Model::Loco tables): 0 none,
+        // 1 walk start, 2 run start, 3 walk stop, 4 run stop, 5 a fidget while standing;
+        // seconds into its clip, the ground covered since a start began (blocks), its
+        // weight; the time he has stood still and his next fidget; the forward lean of
+        // acceleration (radians, on a spring) and the pace it is measured from.
+        int trans = 0;
+        float transT = 0.0f, transDist = 0.0f, transW = 0.0f, transEnd = 0.0f;
+        float stillTime = 0.0f, fidgetAt = 0.0f;
+        int fidgetNext = 0;
+        float lean = 0.0f, leanV = 0.0f, leanSpeed = 0.0f;
+        float lodTransT = 0.0f, lodTransW = 0.0f;
+        float paceHold = 0.0f;              // his recent top leg pace, falling 2 blocks/s a second (which stop)
+        // ANIM-BLEND-AUDIT: the start/stop/fidget drawn last frame (clip, time, weight) and one
+        // cut short, fading out from where it stopped over 0.25 s.
+        const void* transDrawnClip = nullptr;
+        float transDrawnT = 0.0f, transDrawnW = 0.0f;
+        const void* transFadeClip = nullptr;
+        float transFadeT = 0.0f, transFadeW = 0.0f, transFadeK = 0.0f;   // its weight when cut, and 1 -> 0
+        float transAge = 0.0f;              // real seconds since the start/stop/fidget began
+        float cycleVis = 1.0f;              // how much of the moving cycle shows (0 while a start comes in)
+    };
+    std::map<uintptr_t, PedTrack> pedTracks_;
+    // ANIM-VEHICLE-ENTRY: the last sprite of each ped boarding a car (state 3) and its
+    // frame, drawn on as a ghost after the game stops drawing him (boarding.h).
+    std::map<uintptr_t, std::pair<uint32_t, Sprite>> boardSprites_;
+    // FIX-SEATED: the player's last real sprite (any state), for his seated ghost when no
+    // boarding brought him into the car (a scene warp, a start at the wheel).
+    std::pair<uint32_t, Sprite> ownSprite_{0u, Sprite{}};
+    // FIX-SEATED: each boarding sprite object's ped (resolved while the game still drew him: the
+    // sprite object's owner chain is not kept while he sits in the car).
+    std::map<uintptr_t, uintptr_t> boardPeds_;
 
     // One car's dome: the car's own sprite, drawn a second time as a grid that
     // swells from nothing at its edges to a rounded top, so that the body has
@@ -606,11 +1042,21 @@ public:
         int accepted = 0;  // quads we took from the game
         int drawn = 0;     // quads that actually reached the device
         int expandFlag = 0;
-        int notTheSpriteArray = 0;
+        // FIX-SPRITES-1: the game's drop shadows (kObjectDrawShadowReturn), dropped on purpose:
+        // the street views give figures and models shadows of their own, and the classic view
+        // never drew them. Not trouble, so not in Quiet(). (They were all of 'wrongarray'.)
+        int gameShadow = 0;
+        int notTheSpriteArray = 0;   // any other draw not from the game's sprite array: a real loss
         int notFinite = 0;
         int outOfWorld = 0;
         int degenerate = 0;
         int noTexture = 0;
+        // FIX-SPRITES-1: where each sprite LiveGeometry::Draw received went (sum = sprites
+        // received, which is 'accepted' in the same window): a 3D model stands in, his own (unseen
+        // from his eyes), ghost/debug, lamp, queued to be drawn (a quad, an effect, a soft puff; of those,
+        // drawn as a figure), and none of those: 'unplaced' by sprite kind (car = has a dome or model), the candidates for a hole.
+        int received = 0, fateModel = 0, fateOwn = 0, fateGhost = 0, fateLamp = 0, fateQueued = 0,
+            fateFigure = 0, unplacedPed = 0, unplacedCar = 0, unplacedOther = 0;
         bool Quiet() const {
             return !expandFlag && !notTheSpriteArray && !notFinite && !outOfWorld && !degenerate &&
                    !noTexture;
@@ -631,7 +1077,14 @@ public:
         int noGround = 0;    // nothing under the footprint; fixed lift used
         int capped = 0;      // ground steeper than kMaxTiltDegrees
         int straddled = 0;   // footprint over a step, given extra clearance
-        float maxGap = 0.0f;       // furthest any sprite sat above its own floor
+        // FIX-SPRITES-1 (B2): 'airborne' is now a car or pedestrian more than kAirborneGap above the
+        // highest real floor under its footprint (what it rests on), not above the plane fitted
+        // across a step; above the fitted plane but on the upper floor of a step is 'onstep'; an
+        // object the game itself holds up (a lamp-post head, a lamp quad, a particle) is 'raised'.
+        int onStep = 0;
+        int raised = 0;
+        float raisedMaxGap = 0.0f;
+        float maxGap = 0.0f;       // furthest any car or pedestrian sat above its own floor
         float maxResidual = 0.0f;  // worst a footprint failed to be one plane
     };
     const Conform& ConformCounts() const { return conform_; }
@@ -647,8 +1100,13 @@ private:
 // LiveGeometry instance.
 const LiveGeometry::Conform& SpriteConformCounts();
 
+// FIX-SPRITES-1: the object draw's call site of the sprite about to reach AddSprite (the
+// GTA2DX9_LOG_SPRITE_DROPS probe names dropped draws by it).
+void SpriteDrawSite(const void* site);
+
 // Milliseconds the last LiveGeometry::Draw spent in each of five stages: setup, the sprite
 // loop, remembered skid strips, issuing sprites and smoke, and the cars' domes. For the log.
+constexpr int kDrawStages = 9;   // see g_drawStageMs in live_geometry.cpp
 const double* LiveDrawStageMs();
 
 }  // namespace gta2dx9

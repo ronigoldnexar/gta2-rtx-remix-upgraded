@@ -26,6 +26,20 @@ struct SpriteIndices {
 // The sprite bases, in the order SPRB lists them.
 enum class SpriteBase { Car, Ped, CodeObj, MapObj, User, Font };
 
+// One car model's measurements from the CARI chunk, in the car sprite's own
+// pixels. Offsets are from the sprite's centre along its length, positive
+// toward the nose (the sprites are drawn nose-down, so toward larger y).
+struct CarInfo {
+    int model = 0;
+    int sprite = 0;          // within the car base; models without art of their own share the previous one's
+    int width = 0, height = 0;   // of the car itself, not its sprite's canvas
+    int passengers = 0;
+    bool wreck = false;
+    int frontWheel = 0, rearWheel = 0;
+    int frontWindow = 0, rearWindow = 0;   // where the windscreen starts and the rear window ends
+    int doors = 0;
+};
+
 // Palette entry 0 is the transparency key for every tile.
 struct Tile {
     std::vector<uint32_t> pixels;  // kTilePixels, A8R8G8B8
@@ -57,8 +71,39 @@ public:
     // SPRB and SPRG chunks. False when the style has none, or no such sprite.
     bool SpriteArtwork(SpriteBase base, int index, SpriteIndices* out) const;
 
+    // A sprite's artwork in its own palette as A8R8G8B8, row by row (alpha 0 where the
+    // index is 0, the transparency key). False when the style has no such sprite.
+    // fontRemap >= 0 draws it in that font remap palette instead (PALB's font_remap entries,
+    // 0-based), as the game colours its text.
+    bool SpriteImage(SpriteBase base, int index, int* width, int* height, std::vector<uint32_t>* argb,
+                     int fontRemap = -1) const;
+
+    // The fonts (FONB): how many, and where font f starts within the font base. Character c of
+    // a font is sprite FontFirst(f) + c - 33 (the fonts start at '!').
+    int FontCount() const { return static_cast<int>(fontSizes_.size()); }
+    int FontFirst(int font) const {
+        int first = 0;
+        for (int i = 0; i < font && i < FontCount(); ++i) first += fontSizes_[static_cast<size_t>(i)];
+        return first;
+    }
+    int FontSize(int font) const { return font >= 0 && font < FontCount() ? fontSizes_[static_cast<size_t>(font)] : 0; }
+
     // How many sprites a base holds.
     int SpriteCount(SpriteBase base) const { return spriteBases_[static_cast<int>(base)]; }
+
+    // Every car model the style describes (CARI), in file order.
+    const std::vector<CarInfo>& CarInfos() const { return cars_; }
+    // The physical palette the style's PALX gives a pedestrian remap (0-based
+    // among the PALB ped_remap entries), or -1. The game registers each sprite
+    // texture with that physical number, so a ped's remap can be recovered
+    // from the texture it was drawn with.
+    int PedRemapPalette(int remap) const;
+    int PedRemapCount() const { return paletteBases_[3]; }
+    // The first model drawn with a car sprite, or null.
+    const CarInfo* CarInfoForSprite(int sprite) const {
+        for (const CarInfo& c : cars_) if (c.sprite == sprite) return &c;
+        return nullptr;
+    }
 
     // Where one of a sprite's deltas sits, as the centre of the pixels it
     // changes, in the sprite's own pixels (0,0 top left). Deltas are the pieces
@@ -87,6 +132,7 @@ private:
 
     std::vector<Tile> tiles_;
     std::vector<uint8_t> waterTiles_;   // by tile number, from SPEC
+    std::vector<CarInfo> cars_;         // from CARI
 
     struct SpriteEntry {
         uint32_t offset;   // into spriteGraphics_, which is 256-wide pages
@@ -110,6 +156,7 @@ private:
     std::vector<uint8_t> palettes_;
     std::vector<uint16_t> paletteIndex_;
     uint16_t tilePalettes_ = 0;
+    uint16_t paletteBases_[8] = {0, 0, 0, 0, 0, 0, 0, 0};   // PALB: tile, sprite, car_remap, ped_remap, ...
 
     // The delta's pixels, as sprite-relative positions and palette indices.
     struct DeltaPixel {
@@ -118,6 +165,7 @@ private:
     };
     bool DeltaPixels(SpriteBase base, int index, int delta, std::vector<DeltaPixel>* out) const;
     uint16_t spriteBases_[6] = {};
+    std::vector<uint16_t> fontSizes_;   // FONB: characters in each font
 };
 
 }  // namespace gta2

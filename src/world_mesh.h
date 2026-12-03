@@ -32,18 +32,71 @@ struct TileBatch {
     uint32_t vertexStart = 0;
     uint32_t vertexCount = 0;
     bool needsAlphaTest = false;
+    // Any of its faces is a lid (normal up): a tile seen on roofs or roads is
+    // never a window, whatever its pixels look like.
+    bool lidFaces = false;
     // Drawn without culling. GTA2's own renderer culls nothing
     // (d3ddll.dll!0x00E01A97 sets D3DRENDERSTATE_CULLMODE to D3DCULL_NONE), so
     // a lone fence or grille shows from both sides; a solid wall is one side of
     // a closed block and nobody sees behind it. So only the see-through faces -
     // flat ones and the backs of panels, ColourKeyed - are drawn both ways.
     bool doubleSided = false;
+    // Drawn only in the street views (Renderer::SetStreetView), never in the classic
+    // top-down view: the fill that makes the city watertight from a street or a roof
+    // (AddStreetFill in world_mesh.cpp). Appended after every other batch, so the
+    // classic view's draws and vertex ranges are what they were without it.
+    bool streetOnly = false;
+    // Texture coordinates run past 0..1 (one repeat per block) and want WRAP addressing:
+    // the apron past the map's edge (AddApron in world_mesh.cpp). Street views only.
+    bool wrapUv = false;
+    // The street views draw this batch from streetIndexStart/streetIndexCount instead of
+    // indexStart/indexCount: the same triangles less the overhead decals
+    // (FindOverheadDecals in world_mesh.cpp).
+    // Appended after every other index, so the classic view's ranges are unchanged.
+    bool streetIndices = false;
+    uint32_t streetIndexStart = 0;
+    uint32_t streetIndexCount = 0;
+    // FIX-CLASSIC-WATER-1: the classic view draws this batch from a copy of its vertices
+    // (classicVertexStart, vertexCount of them; indices classicIndexStart/classicIndexCount)
+    // in which the water lids carry the game's own per-block texture coordinates instead of
+    // the street views' world-space ones (SetWaterUvBlocks). Under the classic view's CLAMP
+    // addressing the world-space ones (block x / 2.5) clamp to one edge texel past the first
+    // 2.5 blocks: the river was one flat colour. Appended after everything, so no other
+    // range moves; the street views never read it.
+    bool classicIndices = false;
+    uint32_t classicVertexStart = 0;
+    uint32_t classicIndexStart = 0;
+    uint32_t classicIndexCount = 0;
+    // DISTRICTS-POC (src/district_kit.h): a facade-kit batch, street-only, faded in with the street
+    // presentation (Renderer::SetKitPresentation) and hidden by [devtools] district_kit_show=0.
+    bool kit = false;
+};
+
+// FIX-TRANSITION-ART: one street light's round pole segment (AddLampPole) or its arm and head solid
+// (AddLampArm), both in a street-only batch: where it stands and its triangles' index range, so the
+// renderer can leave out (fade) a single pole while the camera moves between the views.
+struct StreetPole {
+    float x = 0.0f, z = 0.0f, lo = 0.0f, hi = 0.0f, r = 0.0f;   // centre, height range, horizontal radius
+    uint32_t indexStart = 0, indexCount = 0;
+    int batch = -1;
+    bool arm = false;
+    bool card = false;   // the classic view's flat pole card in a classic batch (one quad), not the round pole
 };
 
 struct WorldMesh {
+    std::vector<StreetPole> streetPoles;
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<TileBatch> batches;
+    // Tiles used as the lid of a road block (ground type 1): the street views' tone match
+    // (renderer.cpp, tone_match) evens out their asphalt.
+    std::vector<int> roadLidTiles;
+    // The plane of every railing built as bars (QB-11), four corners each: never drawn. The
+    // bars have gaps a ray slips through, so the street cameras' clearance (eye_collision.cpp)
+    // takes the panel as one solid sheet: no eye or boom ends up among the bars or behind
+    // the railing looking through it (feel25, pm26 fence). 12 floats a panel: x,y,z of its
+    // corners in order round the quad.
+    std::vector<float> railingPanels;
 };
 
 // One entry of gta2.exe's slope descriptor table at 0x00662DB0, twelve bytes
@@ -121,6 +174,62 @@ constexpr float kSealOverhang = 512.0f;
 void SetWorldSeal(bool on);
 bool WorldSeal();
 
+// The street views' fill (on by default; GTA2DX9_STREET_FILL=0 or [map] street_fill=0
+// leaves it out): risers where a solid block meets air with no face between them, so a
+// camera on a roof or in the street never looks under a lid into the implicit ground
+// and down to the seal, and a ground plane at level 0 under columns with nothing at
+// the bottom. Read when the mesh is built.
+void SetStreetFill(bool on);
+bool StreetFill();
+struct StreetFillCounts { int risers = 0, floors = 0, ground = 0, apronTile = 0; float apronHeight = 0.0f; int ceilings = 0, baseSides = 0, rampSides = 0, decks = 0, latticeCeilingsSkipped = 0, latticeCeilingsRaised = 0, diagonalUndersides = 0; };
+StreetFillCounts LastStreetFillCounts();
+
+// The overhead decals the street views leave out (lamp brackets, wire ends:
+// see FindOverheadDecals in world_mesh.cpp): how many tiles qualify and how many lids.
+struct OverheadDecalStats { int tiles = 0, lids = 0; };
+OverheadDecalStats LastOverheadDecalStats();
+// Sloped see-through lids the street views stand up as boards (UprightBoard in world_mesh.cpp).
+int LastUprightBoards();
+// FIX-WORLD-18 (qav5): fire-escape flights, landings and ladders the street views build (GTA2DX9_FIRE_ESCAPES=0: none).
+int LastGrateBackings();
+int LastFireEscapeFlights();
+int LastFireEscapeLandings();
+int LastFireEscapeLadders();
+// FIX-WORLD-10 (ptrmx28): flat lamp-pole cards stood up as round poles for the street views (AddLampPole),
+// one per card per level; GTA2DX9_LAMP_POLES=0 keeps the cards (LampPoles() false).
+int LastLampPoleSegments();
+// FIX-WORLD-11: the lamps' flat arm/head lids beside those poles hung as solids (AddLampArm), street views only.
+int LastLampArms();
+bool LampPoles();
+
+// The map's own trees (defects pm8 / pm23): GTA2 draws a tree as a 2x2 group of lidless
+// corner ramps (slope types 49 NW, 50 NE, 51 SW, 52 SE) whose see-through cut faces (the
+// branch tile, flat bit set) rise to a peak over the group's middle, standing on a 2x2 of
+// see-through flat lids one level down (the crown seen from above). From above that is a
+// tree; from the street it is a black spiky pyramid over a flat sheet of branches. The
+// street views leave both out (FindMapTrees decides which, BuildWorldMesh hides them through
+// TileBatch::streetIndices, so the classic view is unchanged) and stand a tree model there
+// (LiveGeometry::DrawProps). x, y: the group's north-west cell (map coordinates); level:
+// the pyramid's level (its base at height `level`, its peak at `level + 1`). The trunk
+// stands at the group's middle: world x = x + 1, world z = kMapHeight - 1 - y.
+// GTA2DX9_MAP_TREES=0 keeps the map's own blocks in the street views and places no models.
+struct MapTree { int x = 0, y = 0, level = 0; };
+std::vector<MapTree> FindMapTrees(const Map& map);
+bool MapTreesEnabled();
+struct MapTreeStats { int trees = 0, faces = 0; };
+// FIX-ARTEFACTS (pm24): the plain flat sides of composed window panels (the rose windows'
+// unflipped quarters) the street views leave out, so the composed side shows from behind
+// (FindPlainPanelSides in world_mesh.cpp); the faces left out at the last build.
+std::vector<uint8_t> FindPlainPanelSides(const Map& map);
+int LastPlainPanelSides();
+MapTreeStats LastMapTreeStats();
+// FIX-WORLD-8 (ptrmx22): gantry signal slabs whose two lamp panels the street views draw at signal
+// scale (world_mesh.cpp SignalSlab); GTA2DX9_SIGNAL_HEADS=0 keeps the block-tall lamps.
+int LastSignalHeads();
+float SignalHeadScale();
+// Walkable see-through gratings given an opaque underside in the street views (defect pm36).
+int LastGrateUndersides();
+
 // How many blocks one repeat of a water tile's texture spans.
 //
 // GTA2 lays each water tile on its block like any other lid: one whole tile per
@@ -158,6 +267,26 @@ constexpr float kDefaultRiverbedDepth = 1.0f;
 constexpr int kRiverbedPad = 1;
 void SetRiverbedDepth(float blocks);
 float RiverbedDepth();
+
+// QB-11: railings as models. A railing tile on a panel (a cut-out of full-width
+// rails and a row of vertical bars, with or without finials, read from the tile's
+// own alpha) is built as square bars, flat rails and lathed finials on the
+// panel's plane instead of the flat alpha-tested quad. On by default;
+// GTA2DX9_RAILINGS=0 in the environment (read at each build) gives the flat panels
+// back. Read when the mesh is built, so a change wants a level reload.
+struct RailingStats {
+    int tiles = 0;          // distinct tiles built as railings
+    int panels = 0;         // panels built (one per plane, both sides)
+    int quadsReplaced = 0;  // flat quads not emitted (a panel's two sides)
+    int triangles = 0;      // triangles the railings added
+    int stairPanels = 0;    // of the panels, those built as stair railings (STAIR-RAILINGS)
+};
+void SetRailingModels(bool on);
+// STAIR-RAILINGS: diagonal and braced railings (the flights of steps) as models; [renderer] stair_railings, GTA2DX9_STAIR_RAILINGS.
+void SetStairRailings(bool on);
+bool StairRailings();
+bool RailingModels();
+RailingStats LastRailingStats();
 
 // slopes may be null, in which case the ramp geometry is derived instead.
 void BuildWorldMesh(const Map& map, const Style& style, const SlopeInfo* slopes,

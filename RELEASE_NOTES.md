@@ -1,5 +1,17 @@
 # GTA2 RTX Upgraded 1.2
 
+## 14 Nov 2026: lighting and the RTX release preset
+
+- Day/night cycle in both renderers (the plain renderer with [visuals] on, now the default): staggered lamp, window and
+  car-lamp switching at dusk and dawn, a Remix blue hour, readable nights with warm lamp pools, a hazy moon.
+- The classic (top-down) view follows the hour in both renderers: the plain classic frame is graded at dusk and night
+  (pixel-exact by day), the Remix classic night matches the street views' exposure.
+- package/rtx.conf carries the play look and the release preset: DLSS Balanced, Ray Reconstruction, the Neural Radiance
+  Cache and Reflex (the RTX 5090 release soak: 48 min, 0 TDR, 0 FAULT). **Frame Generation is off by default**: on an
+  RTX 40/50 card set `rtx.frameGenerationType = 1` in rtx.conf; other cards keep it off (DLSS-G needs the optical-flow
+  hardware). DLSS, RR and NRC fall back by themselves where unavailable.
+- package/gta2dx9_effects.ini ships beside gta2dx9.ini (the reconciled siren tuning).
+
 A Direct3D 9 renderer for GTA2 that lets RTX Remix path-trace the game, built on
 [gebdag/gta2-rtx-remix](https://github.com/gebdag/gta2-rtx-remix) (MIT). This release adds a hand-made visual layer on top.
 
@@ -26,7 +38,24 @@ So today there is no official place to get it. The game is still easy to find on
 already own (the original CD, or an old Rockstar or Steam purchase). This project ships no game files and does not host or
 link to downloads of the game.
 
-## What's new in 1.2
+## What's new in 1.3
+
+- **Third person and first person views.** Press **V** in game to cycle GTA2's own top-down view, a chase
+  camera behind you (on foot or at the wheel, mouse orbit, stops short of walls) and a view from your own
+  eyes or the driving seat (mouse look, your own body and car left out of the picture). Pedestrians are
+  stood up as figures facing the camera so they can be seen from a low angle. The key, distances, heights,
+  fields of view and mouse settings are on the new **Camera** tab of the F4 menu; `mode=` and `toggle_key=`
+  under `[camera]` in `gta2dx9.ini` set the view a level starts in and the key.
+- While a chase or first-person view is up, the window the game populates with cars and pedestrians is
+  widened (Camera tab, *Game's view, scaled*), since those views see past the window GTA2's own camera frames.
+- **Linux.** The source now builds with GCC (MinGW-w64) as well as Visual C++: `make` on Linux produces both
+  DLLs, `make check` loads them under Wine and resolves every export, and `linux/install.sh` / `linux/run.sh`
+  set up and start the game in a Wine prefix (optionally with DXVK). See `linux/README.md`, including what RTX
+  Remix does and does not do under Wine.
+- The two DLLs are built on GitHub Actions with the MSVC x86 toolset on every push (`.github/workflows/build.yml`),
+  and the build's `gta2dx9-x86` artifact is exactly the set of files a player drops into the GTA2 folder.
+
+## What was new in 1.2
 
 - **Smoother on a fresh install:** the first time a car model or a new paint colour appears, the mod used to stop the game for a
   moment to build its HD glass maps, door pictures and dents. That work now runs in the background, so new cars and doors no

@@ -66,6 +66,22 @@ const char* RemixApiStatusText();
 // is not, Remix's own menu remains the authority and this is a request rather
 // than a guarantee.
 bool RemixSetConfig(const char* key, const char* value);
+// QA5090-TDR-2: the rtx.uniqueObjectDistance pushed at start ([camera] remix_cut_distance), 0 when none was.
+float RemixCutDistancePushed();
+// QA5090-TDR-3: the opacity-micromap mode ([camera] remix_omm: 0 off, 1 the runtime's own, 2 off around our cuts), the
+// frames a cut is held for, the frames after it the micromaps stay off, and the push itself.
+int RemixOmmMode();
+int RemixCutHoldFrames();
+int RemixOmmBackFrames();
+bool RemixSetOmm(bool on);
+
+// The fork's game-value store (remixapi_SetGameValue / GetGameValue): a string map the
+// runtime's graph components and its weather blender read by name (__weather.target is a
+// preset name, __weather.blend_seconds the blend). False when the bridge has no such entry.
+bool RemixSetGameValue(const char* key, const char* value);
+bool RemixGetGameValue(const char* key, char* out, unsigned outSize);
+bool RemixHasGameValues();
+void RemixStressTick();   // HANG-3 repro, see remix_api.cpp
 
 // How many light samples Remix's direct lighting (RTXDI) takes per pixel: candidate
 // lights drawn, spatial neighbours reused where the picture is steady, and where

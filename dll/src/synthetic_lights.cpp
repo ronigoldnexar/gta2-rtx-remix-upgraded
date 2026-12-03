@@ -1,8 +1,13 @@
 #include "synthetic_lights.h"
+#include "live_geometry.h"
+
+#include "compat.h"
 
 #include "game_access.h"
+#include "car_bodies.h"   // CarBodiesExtent (FIX-REMIX-NIGHT-8: the beam at the 3D body's nose)
 #include "log.h"
 #include "remix_lights.h"
+#include "world_view.h"   // StreetPresentation (FIX-REMIX-NIGHT-5)
 
 #include "../../src/gta2_map.h"
 
@@ -73,6 +78,31 @@ const float kWorldMargin = 8.0f;
 // made up here, so the bulb and the height set where the beam goes and how big it is and
 // not how bright the road is.
 HeadlightTuning g_headTune;
+
+// FIX-REMIX-NIGHT-5 (ptrmx20 headlamp glows blown to flat white discs; NIGHT-4's flat red/blue disc beside a
+// siren car in first person): Remix draws a sphere light's emitter as a disc of its radiance wherever the
+// camera sees it. A headlamp's 0.031-tile bulb (12 cm) floats as a flat white plate over the bonnet, a
+// beacon's 0.07 (27 cm) and its glow's 0.12 as saturated discs wider than the light bar. In the street views
+// the emitters are this share of their size and the lights brighter by its inverse square, so each sends the
+// same power: a small hot point the bloom turns into a lamp, the lens and body round it readable. The
+// classic view keeps the old emitters. [devtools] remix_bulb_pct (read in remix_lights.cpp). OFF by default (100):
+// in frn5_p5b the white discs on a stopped bus's lamps were its model's lamp lenses, the same at 100 and 45 %.
+int g_streetBulbPct = 100;
+// FIX-REMIX-NIGHT-8 (prxr1: night headlamps light no road). Two things kept every 3D car's beam off the asphalt in the
+// street views. (1) The beam waits for the game's own lamp bits, and the game leaves them at 0 on a car that is
+// stopped with a driver in it (the player's seated car: mask 00000000 in frn8_h4), while the body's lamps glow there
+// all night (car_bodies' car_lamps 1). (2) The emitter was placed for the old domes: 0.188 tile BEHIND the sprite's
+// lamp pixel and 0.24 up, which on a 3D body is inside the bonnet, so the body itself swallowed the cone and only a few
+// slits of light reached the road under the bumper (the "white dashes"). In the street views now: a car with a driver
+// casts its beams at night whatever the game's bits say (a lamp broken by a dented front corner stays dark), and each
+// emitter sits 0.03 tile ahead of the body's nose (CarBodiesExtent) at 30 % of its height, where its lamps are drawn.
+// The classic view keeps the game's bits and the old place. [devtools] remix_beam_mode: 0 = as before, 1 (default).
+int g_streetBeamMode = 1;
+const float kStreetLampHeight = 0.15f;   // a headlamp's height on a body whose extent is not known (~0.6 m)
+float StreetBulbScale() {
+    if (g_streetBulbPct <= 0 || g_streetBulbPct >= 100 || !StreetPresentation()) return 1.0f;
+    return static_cast<float>(g_streetBulbPct) / 100.0f;
+}
 
 float HeadlightBrightness(const SyntheticCategorySettings& c) {
     if (!g_headTune.compensate) return g_headTune.brightScale;
@@ -329,22 +359,32 @@ void EnsureBinding() {
     // siren is the point of a police car - so no daylight gate.
     SyntheticCategorySettings& siren = g_settings.category[kSynthSiren];
     siren.gate.enabled = false;
-    // Intensity is the light's power at a 0.15 bulb (see SirenBrightness), so the beams are
-    // as strong as the headlights' rather than a fiftieth of them. Long reach, a narrow
-    // cone and a shallow pitch are what make them reach down the street and across the
-    // walls instead of being a glow at the car.
-    siren.intensity = 43.1f;
-    siren.radius = 12.0f;
-    siren.bulbSize = 0.029f;
+    // Sane radiance (LIGHTBAR, 8 Nov 2026). The beams used to be a 0.029 bulb at the power of
+    // a headlight: about 90 000 radiance after remix_lights' scale, so any reflection of the
+    // bulb clipped every channel and read white. Now each lamp is a 0.06 bulb glowing at
+    // about 60 (a street lamp's power, next to the car, so it washes the roof and the road
+    // under the car in its colour) and a rotating spot of about 270 from a 0.07 bulb (twice
+    // that power, in a 22 degree cone). Radiance here is Intensity (or Glow) x remix_lights'
+    // RadianceScale (20) x Reach (or GlowRadius) / 3; no bulb-size compensation any more.
+    siren.intensity = 10.0f;
+    siren.radius = 4.0f;
+    siren.bulbSize = 0.07f;
     siren.heightOffset = 0.55f;
-    siren.coneAngleDeg = 18.7f;
-    siren.pitchDegrees = 14.0f;
+    // FIX-REMIX-NIGHT-4 (pt-remix-police-siren-blue-flood): a 22 deg cone pitched 12 deg down met the
+    // road within ~3 blocks and never reached a facade across the street: with the flood gone the siren lit
+    // nothing at night (bil 47.5,74.5: the facade identical with the siren on and off). 40 deg, 6 deg down:
+    // the sweep lays a soft red/blue patch on the wall across the road and a cast on the road (frn4_b2).
+    siren.coneAngleDeg = 40.0f;
+    siren.pitchDegrees = 6.0f;
     siren.spinHz = 0.88f;
     siren.sirenBeams = 1;
-    siren.flashHz = 1.63f;
-    siren.glowScale = 0.08f;
-    siren.glowBulb = 0.02f;
-    siren.glowRadius = 6.0f;
+    // 0: a lamp is lit when the game lights it (the sprite's delta bits 15..18, which the
+    // 3D body's beacons follow too), so the colours alternate with the game's siren.
+    siren.flashHz = 0.0f;
+    siren.glowScale = 3.0f;
+    siren.glowBulb = 0.06f;
+    siren.glowRadius = 3.0f;
+    siren.blueBoost = 1.5f;
     siren.coneSoftness = 0.54f;
     siren.pitchSweepDeg = 8.0f;
     siren.pitchSweepHz = 0.52f;
@@ -414,6 +454,9 @@ void SubmitPoint(int category, const float* world, float extraIntensity, uintptr
     RemixLightDesc d;
     d.pos[0] = world[0];
     d.pos[1] = world[1] + c.heightOffset;
+    // From a street-level camera the figures hold their guns at chest height:
+    // a flash or a bullet lit on the road would light the shooter's feet.
+    if ((category == kSynthMuzzle || category == kSynthBullet) && UprightPeds()) d.pos[1] += 0.25f;
     d.pos[2] = world[2];
     d.rgb[0] = c.rgb[0];
     d.rgb[1] = c.rgb[1];
@@ -724,12 +767,117 @@ std::map<int, SirenGeometry> g_sirenGeo;        // by car sprite
 std::map<uintptr_t, unsigned> g_sirenSeen;      // car -> tick a siren lamp was last lit
 std::map<uintptr_t, std::array<unsigned, 2>> g_sirenLit;   // car -> tick each colour was last lit
 
-// Radiance is per area, so a small bulb is far dimmer than a big one for the same
-// intensity. This makes Intensity mean the light's power at the 0.15 reference bulb
-// whatever bulb is chosen.
-float SirenBrightness(float bulb) {
-    const float b = bulb > 0.01f ? bulb : 0.15f;
-    return (0.15f / b) * (0.15f / b);
+// Beacons queued by car_bodies.cpp's DrawBeacons during the last draw (see
+// SyntheticQueueBeacon), and the cars they belong to.
+struct QueuedBeacon { uintptr_t vehicle; int slot; float pos[3]; int colour; bool lit; };
+std::vector<QueuedBeacon> g_beaconQueue;
+std::map<std::pair<uintptr_t, int>, unsigned> g_beaconLitTick;   // (car, slot) -> tick last lit
+std::set<uintptr_t> g_beaconCars;   // cars whose beacons came from car_bodies.cpp last frame
+
+double NowSeconds();
+
+// One lamp of a light bar: a small sphere of its colour round the bulb (lights the car's
+// roof and the road beside and under it) and the rotating spots from it. `level` 0..1 is
+// how lit the lamp is, `slot` tells a car's lamps apart, `k` is 0 for the first colour
+// and 1 for the second (the second's beams turn ColourPhase of a turn behind).
+void EmitBeacon(const SyntheticCategorySettings& c, uintptr_t key, int slot, int k, const float* pos,
+                const float* rgb, float boost, float level) {
+    if (level <= kGateFloor) return;
+    const float daylight = DaylightGateFactor(c.gate);
+    if (daylight <= kGateFloor) return;
+    constexpr float kTau = 6.28318530718f;
+    constexpr float kPi = 3.14159265359f;
+    const uint64_t id = MixPointer(key, 0x51E0);
+    const float phase = static_cast<float>(id & 0xFFFF) / 65535.0f * kTau;   // cars never in step
+    const double t = NowSeconds();
+    const float spin = std::max(0.05f, c.spinHz);
+    const float turn = phase + (c.sirenReverse ? -1.0f : 1.0f) * kTau * spin *
+                                   static_cast<float>(std::fmod(t, 1.0 / spin));
+    // The beams can nod: the pitch swings about its setting, which sweeps the pool in and
+    // out along the road as well as round it.
+    float pitchDeg = c.pitchDegrees;
+    if (c.pitchSweepDeg > 0.01f) {
+        pitchDeg += c.pitchSweepDeg * std::sin(kTau * c.pitchSweepHz * static_cast<float>(std::fmod(t, 1.0 / std::max(0.05f, c.pitchSweepHz))) + phase);
+    }
+    pitchDeg = std::max(1.0f, std::min(80.0f, pitchDeg));
+    const float pitch = pitchDeg * kPi / 180.0f;
+    const float horizontal = std::cos(pitch);
+    const int beams = std::max(0, std::min(6, c.sirenBeams));
+    // Chopping the beams: on for a fraction of each cycle.
+    float strobe = 1.0f;
+    if (c.beamStrobeHz > 0.01f) {
+        const float s = static_cast<float>(std::fmod(t * c.beamStrobeHz, 1.0));
+        strobe = s < std::max(0.02f, std::min(0.98f, c.beamStrobeDuty)) ? 1.0f : 0.0f;
+    }
+
+    const float bulbK = StreetBulbScale(), bulbGain = 1.0f / (bulbK * bulbK);
+    // Rotating spotlights. With N per colour, the colours alternate round the circle.
+    for (int j = 0; j < beams && strobe > 0.0f; ++j) {
+        if (!Room(kSynthSiren)) break;
+        const float a = turn + (k ? c.colourPhase * (kTau / beams) : 0.0f) + j * (kTau / beams);
+        RemixLightDesc d;
+        for (int m = 0; m < 3; ++m) d.pos[m] = pos[m];
+        d.pos[1] += c.bulbSize * bulbK + 0.01f;   // the sphere clear of the roof it sits on
+        for (int m = 0; m < 3; ++m) d.rgb[m] = rgb[m];
+        d.intensity = c.intensity * boost * level * daylight * strobe * bulbGain;
+        d.radius = c.radius;
+        d.emitterRadius = c.bulbSize * bulbK;
+        d.spot = true;
+        d.dir[0] = std::cos(a) * horizontal;
+        d.dir[1] = -std::sin(pitch);
+        d.dir[2] = -std::sin(a) * horizontal;
+        d.coneAngleDeg = c.coneAngleDeg;
+        d.coneSoftness = c.coneSoftness;
+        d.source = kLightSourceSiren;
+        d.explicitId = MixPointer(key, 0x51F0 + static_cast<uint64_t>(slot) * 8 + j);
+        LightsSubmitExtra(d);
+        ++g_stats.emitted[kSynthSiren];
+        ++g_stats.totalEmitted[kSynthSiren];
+    }
+    // The glow round the bulb: the car's own roof and what is right beside and under it.
+    if (Room(kSynthSiren)) {
+        RemixLightDesc d;
+        for (int m = 0; m < 3; ++m) d.pos[m] = pos[m];
+        d.pos[1] += c.glowBulb * bulbK + 0.01f;
+        for (int m = 0; m < 3; ++m) d.rgb[m] = rgb[m];
+        d.intensity = c.glowScale * boost * level * daylight * bulbGain;
+        d.radius = c.glowRadius;
+        d.emitterRadius = c.glowBulb * bulbK;
+        d.source = kLightSourceSiren;
+        d.explicitId = MixPointer(key, 0x51E3 + static_cast<uint64_t>(slot));
+        LightsSubmitExtra(d);
+        ++g_stats.emitted[kSynthSiren];
+        ++g_stats.totalEmitted[kSynthSiren];
+    }
+}
+
+const float* SirenRgb(const SyntheticCategorySettings& c, int colour) {
+    switch (colour) {
+        case kSirenBlue: return c.sirenBlue;
+        case kSirenWhite: return c.sirenWhite;
+        case kSirenAmber: return c.sirenAmber;
+        default: return c.sirenRed;
+    }
+}
+
+// The beacons car_bodies.cpp drew last frame, as lights. A lamp the game takes dark
+// fades over 120 ms rather than snapping off.
+void SubmitQueuedBeacons(unsigned now) {
+    const SyntheticCategorySettings& c = g_settings.category[kSynthSiren];
+    std::vector<QueuedBeacon> queue;
+    queue.swap(g_beaconQueue);
+    if (!c.enabled) return;
+    std::set<uintptr_t> cars;
+    for (const QueuedBeacon& b : queue) {
+        unsigned& tick = g_beaconLitTick[{b.vehicle, b.slot}];
+        if (b.lit) tick = now ? now : 1;
+        const unsigned since = tick ? now - tick : 100000u;
+        const float level = b.lit ? 1.0f : std::max(0.0f, 1.0f - static_cast<float>(since) / 120.0f);
+        if (cars.insert(b.vehicle).second) ++g_stats.sirenCarsLit;
+        EmitBeacon(c, b.vehicle, b.slot, b.slot & 1, b.pos, SirenRgb(c, b.colour),
+                   b.colour == kSirenBlue ? c.blueBoost : 1.0f, level);
+    }
+    if (g_beaconLitTick.size() > 512) g_beaconLitTick.clear();
 }
 
 // 0 red, 1 blue. A lit lamp's colour is the average of its pixels in the car's palette, and a
@@ -813,6 +961,8 @@ void SubmitSirens(const uint8_t* entry, float gx, float gy, float gz, unsigned n
     const SyntheticCategorySettings& c = g_settings.category[kSynthSiren];
     if (!c.enabled) return;
     const int sprite = game::VehicleCarSprite(entry);
+    // Its 3D body drew beacons last frame: those are its lights (SubmitQueuedBeacons).
+    if (g_beaconCars.count(reinterpret_cast<uintptr_t>(entry))) return;
     const SirenGeometry& geo0 = SirenGeometryFor(sprite);
     // The test mode takes any car with roof lamps, whatever their colour, so a car whose
     // lamps were not read as red or blue can still be used to see the beams.
@@ -868,39 +1018,10 @@ void SubmitSirens(const uint8_t* entry, float gx, float gy, float gz, unsigned n
     if (age > kHoldMs) return;
     const float fade = age + kFadeMs > kHoldMs ? static_cast<float>(kHoldMs - age) / kFadeMs : 1.0f;
 
-    const float daylight = DaylightGateFactor(c.gate);
-    if (daylight <= kGateFloor) return;
     float fx, fy;
     if (!game::ReadFacing(entry, game::kVehiclePlacementPtr, &fx, &fy)) return;
     const float rx = fy, ry = -fx;
     ++g_stats.sirenCarsLit;
-
-    constexpr float kTau = 6.28318530718f;
-    constexpr float kPi = 3.14159265359f;
-    const uint64_t id = MixPointer(key, 0x51E0);
-    const float phase = static_cast<float>(id & 0xFFFF) / 65535.0f * kTau;   // cars never in step
-    const double t = NowSeconds();
-    const float spin = std::max(0.05f, c.spinHz);
-    const float turn = phase + (c.sirenReverse ? -1.0f : 1.0f) * kTau * spin *
-                                   static_cast<float>(std::fmod(t, 1.0 / spin));
-    // The beams can nod: the pitch swings about its setting, which sweeps the pool in and
-    // out along the road as well as round it.
-    float pitchDeg = c.pitchDegrees;
-    if (c.pitchSweepDeg > 0.01f) {
-        pitchDeg += c.pitchSweepDeg * std::sin(kTau * c.pitchSweepHz * static_cast<float>(std::fmod(t, 1.0 / std::max(0.05f, c.pitchSweepHz))) + phase);
-    }
-    pitchDeg = std::max(1.0f, std::min(80.0f, pitchDeg));
-    const float pitch = pitchDeg * kPi / 180.0f;
-    const float horizontal = std::cos(pitch);
-    const int beams = std::max(0, std::min(6, c.sirenBeams));
-    const float* colour[2] = {c.sirenRed, c.sirenBlue};
-
-    // Chopping the beams: on for a fraction of each cycle.
-    float strobe = 1.0f;
-    if (c.beamStrobeHz > 0.01f) {
-        const float s = static_cast<float>(std::fmod(t * c.beamStrobeHz, 1.0));
-        strobe = s < std::max(0.02f, std::min(0.98f, c.beamStrobeDuty)) ? 1.0f : 0.0f;
-    }
 
     // The middle of the light bar, whichever colours the car has.
     float midAlong = 0.0f, midSide = 0.0f;
@@ -914,75 +1035,32 @@ void SubmitSirens(const uint8_t* entry, float gx, float gy, float gz, unsigned n
     midAlong /= static_cast<float>(midCount ? midCount : 1);
     midSide /= static_cast<float>(midCount ? midCount : 1);
 
+    const double t = NowSeconds();
     for (int k = 0; k < 2; ++k) {
         if (!geo.count[k]) continue;
         const float lampAlong = geo.along[k], lampSide = geo.side[k];
-        const float px = gx + fx * lampAlong + rx * lampSide;
-        const float py = gy + fy * lampAlong + ry * lampSide;
         const float blend = std::max(0.0f, std::min(1.0f, c.beaconBlend));
         const float bx = gx + fx * (lampAlong + (midAlong - lampAlong) * blend + c.beaconAlong) +
                          rx * (lampSide + (midSide - lampSide) * blend);
         const float by = gy + fy * (lampAlong + (midAlong - lampAlong) * blend + c.beaconAlong) +
                          ry * (lampSide + (midSide - lampSide) * blend);
-
-        // Rotating spotlights. With N per colour, the colours alternate round the circle,
-        // the blue a fraction ColourPhase of the way between two reds: one each is the
-        // classic back-to-back pair, two each is a cross.
-        for (int j = 0; j < beams; ++j) {
-            if (!Room(kSynthSiren)) break;
-            const float a = turn + (k ? c.colourPhase * (kTau / beams) : 0.0f) + j * (kTau / beams);
-            RemixLightDesc d;
-            ToWorld(bx, by, gz, d.pos);
-            d.pos[1] += c.heightOffset;
-            for (int m = 0; m < 3; ++m) d.rgb[m] = colour[k][m];
-            d.intensity = c.intensity * (k ? c.blueBoost : 1.0f) * SirenBrightness(c.bulbSize) *
-                          daylight * fade * strobe;
-            d.radius = c.radius;
-            d.emitterRadius = c.bulbSize;
-            d.spot = true;
-            d.dir[0] = std::cos(a) * horizontal;
-            d.dir[1] = -std::sin(pitch);
-            d.dir[2] = -std::sin(a) * horizontal;
-            d.coneAngleDeg = c.coneAngleDeg;
-            d.coneSoftness = c.coneSoftness;
-            d.source = kLightSourceSiren;
-            d.explicitId = MixPointer(key, 0x51F0 + static_cast<uint64_t>(k) * 8 + j);
-            LightsSubmitExtra(d);
-            ++g_stats.emitted[kSynthSiren];
-            ++g_stats.totalEmitted[kSynthSiren];
-        }
-
-        // The glow round the beacon: lights the car's own roof and what is right beside
-        // it, and flashes. By default it follows the car's own lamps, so the colour that
-        // is lit on the sprite is the colour washing the road; with a Flash rate set it
-        // is a double flash at that rate instead, red and blue half a cycle apart.
+        // By default a colour is lit while the game has its lamp lit on the sprite (and
+        // fades over 120 ms after), so the colours alternate as the game's do. With a
+        // Flash rate set it is a double flash at that rate instead, half a cycle apart.
         float flash;
         if (c.flashHz > 0.01f) {
             const float s = static_cast<float>(std::fmod(t * c.flashHz + k * 0.5, 1.0));
-            flash = (s < 0.10f || (s > 0.20f && s < 0.30f)) ? 1.0f : 0.06f;
+            flash = (s < 0.10f || (s > 0.20f && s < 0.30f)) ? 1.0f : 0.0f;
         } else if (litColour[k]) {
             flash = 1.0f;
         } else {
             const unsigned since = litTick[k] ? now - litTick[k] : 100000u;
-            flash = std::max(0.06f, 1.0f - static_cast<float>(since) / 160.0f);
+            flash = std::max(0.0f, 1.0f - static_cast<float>(since) / 120.0f);
         }
-        if (Room(kSynthSiren)) {
-            RemixLightDesc d;
-            ToWorld(px, py, gz, d.pos);
-            d.pos[1] += c.heightOffset;
-            for (int m = 0; m < 3; ++m) d.rgb[m] = colour[k][m];
-            // Independent of the beams' intensity, which is large: this is the wash round
-            // the car, not the beam.
-            d.intensity = 6.0f * c.glowScale * SirenBrightness(c.glowBulb)
-                          * flash * daylight * fade;
-            d.radius = c.glowRadius;
-            d.emitterRadius = c.glowBulb;
-            d.source = kLightSourceSiren;
-            d.explicitId = MixPointer(key, 0x51E3 + k);
-            LightsSubmitExtra(d);
-            ++g_stats.emitted[kSynthSiren];
-            ++g_stats.totalEmitted[kSynthSiren];
-        }
+        float pos[3];
+        ToWorld(bx, by, gz, pos);
+        pos[1] += c.heightOffset;
+        EmitBeacon(c, key, k, k, pos, k ? c.sirenBlue : c.sirenRed, k ? c.blueBoost : 1.0f, flash * fade);
     }
 }
 
@@ -1063,6 +1141,19 @@ void WalkVehicles() {
         const bool rolling = g_settings.drivenAllowsMovement && track.lastMovedTick != 0
                           && now - track.lastMovedTick <= g_settings.drivenWindowMs;
         const bool driven = occupied || rolling;
+        // GTA2DX9_LOG_HEADLIGHTS=1 (FIX-REMIX-NIGHT-8 diagnostic): the car nearest the camera, every 64th walk.
+        static int logHead = -1;
+        if (logHead < 0) { const char* e = getenv("GTA2DX9_LOG_HEADLIGHTS"); logHead = e && *e == '1' ? 1 : 0; }
+        if (logHead && &visit == &visits.front()) {
+            static unsigned n = 0;
+            float L = 0.0f, H = 0.0f, HW = 0.0f;
+            const bool ext = CarBodiesExtent(game::Placement(entry, game::kVehiclePlacementPtr), &L, &H, &HW);
+            if ((n++ & 63) == 0)
+                Log("headlights: nearest car model %d at %.2f,%.2f,%.2f d %.2f occupied %d rolling %d mask %08X daylight %.2f body %d %.2f x %.2f x %.2f",
+                    model, gx, gy, gz, std::sqrt(visit.distance2), occupied ? 1 : 0, rolling ? 1 : 0,
+                    *reinterpret_cast<const uint32_t*>(entry + game::kVehicleDeltaMask), DaylightGateFactor(c.gate),
+                    ext ? 1 : 0, L, H, HW);
+        }
         if (!driven) NoteModel(model, false);
         if (!driven) {
             continue;
@@ -1074,7 +1165,9 @@ void WalkVehicles() {
         }
         // Beams off in daylight. The car is still walked and still counted, so
         // the menu's model list does not empty out at noon.
-        const float daylight = DaylightGateFactor(c.gate);
+        // LIGHTING-V1: each car by its own dusk minute (CarLampsDaylight; the lenses in car_bodies.cpp take the same).
+        const float daylight = c.gate.enabled ? CarLampsDaylight(reinterpret_cast<uintptr_t>(game::Placement(entry, game::kVehiclePlacementPtr)))
+                                              : 1.0f;
         if (daylight <= kGateFloor) {
             continue;
         }
@@ -1094,9 +1187,20 @@ void WalkVehicles() {
         const bool litLamp[2] = {
             (mask & (game::kHeadlightDeltaA | game::kHeadlightAltDeltaA)) != 0,
             (mask & (game::kHeadlightDeltaB | game::kHeadlightAltDeltaB)) != 0};
-        if (!litLamp[0] && !litLamp[1]) {
+        const bool street = g_streetBeamMode > 0 && StreetPresentation();
+        bool litLamp2[2] = {litLamp[0], litLamp[1]};
+        if (street && occupied && !litLamp[0] && !litLamp[1]) {
+            litLamp2[0] = (mask & (1u << 2)) == 0;   // the front corners' dent deltas (see kHeadlightDeltaA)
+            litLamp2[1] = (mask & (1u << 3)) == 0;
+        }
+        if (!litLamp2[0] && !litLamp2[1]) {
             continue;
         }
+        // The 3D body's nose and lamp height, when it has been drawn.
+        float bodyLength = 0.0f, bodyHeight = 0.0f, bodyHalfWidth = 0.0f;
+        const bool body = street && CarBodiesExtent(game::Placement(entry, game::kVehiclePlacementPtr), &bodyLength,
+                                                    &bodyHeight, &bodyHalfWidth)
+                          && bodyLength > 0.2f && bodyHeight > 0.1f && bodyHalfWidth > 0.05f;
 
         // Forward and right in the game's frame, then converted the same way the
         // positions are: our +Z is north, which is the game's -y.
@@ -1123,23 +1227,29 @@ void WalkVehicles() {
         // at the car's centre and the other a full tile away, and the separation
         // setting did nothing at all because nothing read it.
         for (int lamp = 0; lamp < 2; ++lamp) {
-            if (!litLamp[lamp]) continue;
+            if (!litLamp2[lamp]) continue;
             if (!Room(kSynthHeadlight)) break;
             // Lamp 0 is the delta as drawn, lamp 1 its mirror image.
             const float sign = lamp == 0 ? 1.0f : -1.0f;
-            const float px = gx + fx * (forward + g_headTune.lead) + rx * side * sign;
-            const float py = gy + fy * (forward + g_headTune.lead) + ry * side * sign;
+            // Without a drawn body's extent (only some body paths record its length), the sprite's front edge: the 3D body is
+            // fitted to the sprite's length, so 0.03 ahead of it is clear of the bumper.
+            const bool spriteNose = !body && street && art && art->nose > 0.1f;
+            const float ahead = body ? 0.5f * bodyLength + 0.03f : spriteNose ? art->nose + 0.03f : forward + g_headTune.lead;
+            const float across = body ? 0.68f * bodyHalfWidth : side;
+            const float px = gx + fx * ahead + rx * across * sign;
+            const float py = gy + fy * ahead + ry * across * sign;
 
             RemixLightDesc d;
             ToWorld(px, py, gz, d.pos);
-            d.pos[1] += c.heightOffset;
+            d.pos[1] += body ? (std::max)(0.08f, 0.30f * bodyHeight) : spriteNose ? kStreetLampHeight : c.heightOffset;
             const bool lit = model == g_highlightModel;
             d.rgb[0] = lit ? 1.0f : c.rgb[0];
             d.rgb[1] = lit ? 0.0f : c.rgb[1];
             d.rgb[2] = lit ? 1.0f : c.rgb[2];
-            d.intensity = lit ? 4.0f : c.intensity * daylight * HeadlightBrightness(c);
+            const float bulbK = StreetBulbScale();
+            d.intensity = lit ? 4.0f : c.intensity * daylight * HeadlightBrightness(c) / (bulbK * bulbK);
             d.radius = c.radius;
-            d.emitterRadius = c.bulbSize;
+            d.emitterRadius = c.bulbSize * bulbK;
             d.spot = true;
             d.dir[0] = fx * horizontal;
             d.dir[1] = -std::sin(pitch);      // tilted down towards the road
@@ -1210,15 +1320,33 @@ bool g_probeRan = false;
 int  g_probeStage = 0;
 int  g_probeWaitFrames = 0;
 
+// FIX-STABILITY-1: what the probe may read. A small integer that passes PlausiblePointer
+// (0x00070300) is checked against the page table before anything touches it, and a probe that
+// still faults gives up after kProbeFaultBudget faults instead of walking on.
+constexpr int kProbeFaultBudget = 32;
+int g_probeFaults = 0;
+
+bool ProbeReadable(const void* p) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!p || !VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return false;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+    return (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                           PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+}
+
 bool ReadDword(const uint8_t* base, int offset, uint32_t* out) {
+    if (g_probeFaults >= kProbeFaultBudget) return false;
     // The tail of the window runs off the end of a smaller structure, and there
-    // is no length to check it against. Lean on the page fault.
-    __try {
+    // is no length to check it against. Lean on the page fault, at most
+    // kProbeFaultBudget times a probe.
+    GTA2_TRY {
         *out = *reinterpret_cast<const uint32_t*>(base + offset);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } GTA2_EXCEPT {
+        ++g_probeFaults;
         return false;
     }
+    return false;
 }
 
 struct Snapshot {
@@ -1247,7 +1375,7 @@ void Capture(const uint8_t* entity, Snapshot* snap) {
         if (!snap->directOk[i]) continue;
         const uint8_t* child =
             reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(snap->direct[i]));
-        if (!game::PlausiblePointer(child)) continue;
+        if (!game::PlausiblePointer(child) || !ProbeReadable(child)) continue;
         bool ok = true;
         for (int c = 0; c < kChildSlots && ok; ++c) ok = ReadDword(child, c * 4, &snap->child[i][c]);
         snap->childOk[i] = ok;
@@ -1410,6 +1538,7 @@ bool SyntheticProbeHasRun() { return g_probeRan; }
 void SyntheticProbe(const char* reason) {
     if (g_probeStage == 0) {
         Log("=== structure probe (%s) : snapshot 1 ===", reason ? reason : "on demand");
+        g_probeFaults = 0;
         float camX = 0.0f, camY = 0.0f;
         game::CameraPosition(&camX, &camY);
         Log("probe: camera at %.2f, %.2f", camX, camY);
@@ -1438,7 +1567,7 @@ void SyntheticProbe(const char* reason) {
     Log("probe: camera now at %.2f, %.2f", camX, camY);
     CompareList("vehicle", g_vehicleSnap, game::VehicleListHead(), game::kVehicleNext);
     CompareList("particle", g_particleSnap, game::ParticleListHead(), game::kParticleNext);
-    Log("=== end structure probe ===");
+    Log("=== end structure probe (%d guarded read fault(s), budget %d) ===", g_probeFaults, kProbeFaultBudget);
     g_probeStage = 0;
     g_probeRan = true;
 }
@@ -1476,8 +1605,40 @@ void SyntheticBindType(int particleType, int category) {
     g_dirty = true;
 }
 
+void SyntheticQueueBeacon(uintptr_t vehicle, int slot, const float* worldPos, int colour, bool lit) {
+    if (g_beaconQueue.size() >= 256) return;
+    QueuedBeacon b;
+    b.vehicle = vehicle;
+    b.slot = slot;
+    for (int m = 0; m < 3; ++m) b.pos[m] = worldPos[m];
+    b.colour = colour;
+    b.lit = lit;
+    g_beaconQueue.push_back(b);
+}
+
+const float* SyntheticSirenColour(int colour) { return SirenRgb(g_settings.category[kSynthSiren], colour); }
+
 void SyntheticLightsUpdate() {
     EnsureBinding();
+    // GTA2DX9_EFFECTS_LIVE=1: the effects ini is re-read when it changes (checked once a
+    // second), so a scripted take can try several settings in one session.
+    static const bool live = getenv("GTA2DX9_EFFECTS_LIVE") && atoi(getenv("GTA2DX9_EFFECTS_LIVE")) != 0;
+    if (live) {
+        static DWORD lastCheck = 0;
+        static FILETIME lastWrite = {};
+        const DWORD tick = GetTickCount();
+        if (tick - lastCheck > 1000) {
+            lastCheck = tick;
+            WIN32_FILE_ATTRIBUTE_DATA a;
+            if (GetFileAttributesExA(g_path, GetFileExInfoStandard, &a)) {
+                if ((lastWrite.dwLowDateTime || lastWrite.dwHighDateTime)
+                    && CompareFileTime(&a.ftLastWriteTime, &lastWrite) != 0) {
+                    SyntheticLightsLoad(nullptr);
+                }
+                lastWrite = a.ftLastWriteTime;
+            }
+        }
+    }
     LightsBeginExtra();
     for (int i = 0; i < kSynthCategoryCount; ++i) {
         g_stats.emitted[i] = 0;
@@ -1485,6 +1646,7 @@ void SyntheticLightsUpdate() {
     }
 
     if (!g_settings.enabled) {
+        g_beaconQueue.clear();
         g_stats.particlesWalked = 0;
         g_stats.vehiclesWalked = 0;
         g_stats.vehiclesDriven = 0;
@@ -1493,18 +1655,22 @@ void SyntheticLightsUpdate() {
     // Nothing to walk in the menus, and the pool pointers hold whatever the last
     // level left in them.
     if (!game::MapObject()) {
+        g_beaconQueue.clear();
         g_stats.particleListFound = false;
         g_stats.vehicleListFound = false;
         return;
     }
 
     WalkParticles();
+    // The cars whose 3D bodies drew beacons last frame take those as their siren lights
+    // and are skipped by the sprite-based ones in WalkVehicles.
+    g_beaconCars.clear();
+    for (const QueuedBeacon& b : g_beaconQueue) g_beaconCars.insert(b.vehicle);
     WalkVehicles();
+    SubmitQueuedBeacons(GetTickCount());
 
-    // Once, a few seconds into a level, so an ordinary run leaves the evidence
-    // in the log without anyone having to think to ask for it. By now there is
-    // traffic moving, which is what makes the position and driver columns mean
-    // something.
+    // Frames in the level, for the periodic census below. (The structure probe
+    // used to run off this count by itself; see the end of this function.)
     static int inWorldFrames = 0;
     ++inWorldFrames;
 
@@ -1537,10 +1703,13 @@ void SyntheticLightsUpdate() {
                 t.meanHeight);
         }
     }
+    // FIX-STABILITY-1 (owner-5090-crash): the probe no longer runs by itself 400 frames into
+    // every level. Its whole method is reading through anything that might be a pointer, and on the
+    // owner's box that one automatic pass was a storm of 826 guarded faults at ReadDword
+    // (gta2dx9.dll+0x1CB6E5, the 10 Nov 08:40 build, named from its link map). The offsets it found
+    // are constants in game_access.h now; the F4 menu's "Run structure probe" still runs it.
     if (g_probeStage == 1) {
         if (--g_probeWaitFrames <= 0) SyntheticProbe(nullptr);
-    } else if (!g_probeRan && inWorldFrames > 400) {
-        SyntheticProbe("400 frames into a level");
     }
 }
 
@@ -1573,6 +1742,8 @@ void SyntheticEraseBeam(int model) {
 }
 
 void SyntheticHighlightModel(int model) { g_highlightModel = model; }
+void SyntheticSetStreetBulbPct(int pct) { g_streetBulbPct = pct; }
+void SyntheticSetStreetBeamMode(int mode) { g_streetBeamMode = mode; }
 int SyntheticHighlightedModel() { return g_highlightModel; }
 
 void SyntheticHighlightType(int particleType) {
@@ -1602,6 +1773,12 @@ void SyntheticLightsLoad(const char* path) {
     if (!f) return;   // first run
 
     int section = -1;
+    // LIGHTING-V1 (gate B: the sirens' compiled defaults and the live ini disagreed - a 43-radiance 18.7 deg beam from
+    // the v1.1 effects ini every install carries, against LIGHTBAR's 10 at 40 deg - so a test of one was not a test of
+    // the other). A [Sirens] section is read only from a file whose [general] says SirensVersion=2 (written by this
+    // build's Save); the v1.1 file's tuning is ignored and the compiled defaults stand. Its Enabled line still counts.
+    bool sirensCurrent = false;
+    int sirensIgnored = 0;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
         char* s = TrimInPlace(line);
@@ -1628,7 +1805,8 @@ void SyntheticLightsLoad(const char* path) {
         char* value = TrimInPlace(eq + 1);
 
         if (section == -2) {
-            if (_stricmp(key, "Enabled") == 0) g_settings.enabled = atoi(value) != 0;
+            if (_stricmp(key, "SirensVersion") == 0) sirensCurrent = atoi(value) >= 2;
+            else if (_stricmp(key, "Enabled") == 0) g_settings.enabled = atoi(value) != 0;
             else if (_stricmp(key, "PerModelBeams") == 0) g_settings.perModelBeams = atoi(value) != 0;
             else if (_stricmp(key, "DrivenNeedsDriver") == 0) g_settings.drivenNeedsDriver = atoi(value) != 0;
             else if (_stricmp(key, "DrivenAllowsMovement") == 0) g_settings.drivenAllowsMovement = atoi(value) != 0;
@@ -1655,6 +1833,7 @@ void SyntheticLightsLoad(const char* path) {
             continue;
         }
         if (section < 0) continue;
+        if (section == kSynthSiren && !sirensCurrent && _stricmp(key, "Enabled") != 0) { ++sirensIgnored; continue; }
         SyntheticCategorySettings& c = g_settings.category[section];
         if (_stricmp(key, "Enabled") == 0) c.enabled = atoi(value) != 0;
         else if (_stricmp(key, "Color") == 0) sscanf(value, "%f %f %f", &c.rgb[0], &c.rgb[1], &c.rgb[2]);
@@ -1692,6 +1871,8 @@ void SyntheticLightsLoad(const char* path) {
         else if (_stricmp(key, "BeaconAlong") == 0) c.beaconAlong = static_cast<float>(atof(value));
         else if (_stricmp(key, "Red") == 0) sscanf(value, "%f %f %f", &c.sirenRed[0], &c.sirenRed[1], &c.sirenRed[2]);
         else if (_stricmp(key, "Blue") == 0) sscanf(value, "%f %f %f", &c.sirenBlue[0], &c.sirenBlue[1], &c.sirenBlue[2]);
+        else if (_stricmp(key, "White") == 0) sscanf(value, "%f %f %f", &c.sirenWhite[0], &c.sirenWhite[1], &c.sirenWhite[2]);
+        else if (_stricmp(key, "Amber") == 0) sscanf(value, "%f %f %f", &c.sirenAmber[0], &c.sirenAmber[1], &c.sirenAmber[2]);
         else if (_stricmp(key, "Daylight") == 0) {
             // Daylight=<on> <sun elevation it is out by> <elevation it is fully on by>
             int on = 0;
@@ -1701,7 +1882,8 @@ void SyntheticLightsLoad(const char* path) {
     }
     fclose(f);
     g_dirty = false;
-    Log("synthetic lights: loaded %s", g_path);
+    Log("synthetic lights: loaded %s%s", g_path,
+        sirensIgnored ? " ([Sirens] tuning from a pre-SirensVersion=2 file ignored: the compiled siren defaults stand)" : "");
 }
 
 void SyntheticLightsSave() {
@@ -1726,6 +1908,7 @@ void SyntheticLightsSave() {
     fprintf(f, "; vehicle list.\n");
 
     fprintf(f, "\n[general]\n");
+    fprintf(f, "SirensVersion=2\n");   // LIGHTING-V1: this file's [Sirens] is read back (see SyntheticLightsLoad)
     fprintf(f, "Enabled=%d\n", g_settings.enabled ? 1 : 0);
     fprintf(f, "DrivenWindowMs=%u\n", g_settings.drivenWindowMs);
     fprintf(f, "DrivenMinMovement=%.5f\n", g_settings.drivenMinMovement);
@@ -1773,6 +1956,8 @@ void SyntheticLightsSave() {
             fprintf(f, "BeaconAlong=%.3f\n", c.beaconAlong);
             fprintf(f, "Red=%.4f %.4f %.4f\n", c.sirenRed[0], c.sirenRed[1], c.sirenRed[2]);
             fprintf(f, "Blue=%.4f %.4f %.4f\n", c.sirenBlue[0], c.sirenBlue[1], c.sirenBlue[2]);
+            fprintf(f, "White=%.4f %.4f %.4f\n", c.sirenWhite[0], c.sirenWhite[1], c.sirenWhite[2]);
+            fprintf(f, "Amber=%.4f %.4f %.4f\n", c.sirenAmber[0], c.sirenAmber[1], c.sirenAmber[2]);
         }
         if (i == kSynthHeadlight) {
             fprintf(f, "ConeAngle=%.2f\n", c.coneAngleDeg);

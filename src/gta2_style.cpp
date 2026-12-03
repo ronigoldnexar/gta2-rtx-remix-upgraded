@@ -62,6 +62,8 @@ bool Style::Load(const std::string& path, std::string* error) {
     tilePalettes_ = 0;
     size_t delxOff = 0, delxSize = 0;
     memset(spriteBases_, 0, sizeof(spriteBases_));
+    fontSizes_.clear();
+    cars_.clear();
     size_t offset = 6;
     while (offset + 8 <= data.size()) {
         char tag[5] = {};
@@ -84,6 +86,7 @@ bool Style::Load(const std::string& path, std::string* error) {
             }
         } else if (!strcmp(tag, "PALB") && size >= 2) {
             tilePalettes_ = ReadU16(&data[body]);
+            for (int i = 0; i < 8; ++i) paletteBases_[i] = (static_cast<size_t>(i) * 2 + 2 <= size) ? ReadU16(&data[body + i * 2]) : 0;
         } else if (!strcmp(tag, "SPRG")) {
             spriteGraphics_.assign(data.begin() + body, data.begin() + body + size);
         } else if (!strcmp(tag, "SPRX")) {
@@ -92,11 +95,40 @@ bool Style::Load(const std::string& path, std::string* error) {
             }
         } else if (!strcmp(tag, "SPRB") && size >= sizeof(spriteBases_)) {
             for (int i = 0; i < 6; ++i) spriteBases_[i] = ReadU16(&data[body + i * 2]);
+        } else if (!strcmp(tag, "FONB") && size >= 2) {
+            const int fonts = ReadU16(&data[body]);
+            for (int i = 0; i < fonts && static_cast<size_t>(i) * 2 + 4 <= size; ++i) fontSizes_.push_back(ReadU16(&data[body + 2 + i * 2]));
         } else if (!strcmp(tag, "DELX")) {
             delxOff = body;
             delxSize = size;
         } else if (!strcmp(tag, "DELS")) {
             deltaStore_.assign(data.begin() + body, data.begin() + body + size);
+        } else if (!strcmp(tag, "CARI")) {
+            // Per model: model, sprite flag (1: art of its own, 0: the previous model's), width,
+            // height, remap count, passengers, wreck, rating, then the wheel and window offsets
+            // as signed bytes, two flag bytes, the remaps, and the doors (two signed bytes each).
+            int sprite = -1;
+            for (size_t at = body; at + 14 <= body + size;) {
+                const uint8_t* r = &data[at];
+                const int remaps = r[4];
+                if (at + 14 + remaps + 1 > body + size) break;
+                const int doors = data[at + 14 + remaps];
+                if (r[1]) ++sprite;
+                CarInfo info;
+                info.model = r[0];
+                info.sprite = sprite < 0 ? 0 : sprite;
+                info.width = r[2];
+                info.height = r[3];
+                info.passengers = r[5];
+                info.wreck = r[6] != 0;
+                info.frontWheel = static_cast<int8_t>(r[8]);
+                info.rearWheel = static_cast<int8_t>(r[9]);
+                info.frontWindow = static_cast<int8_t>(r[10]);
+                info.rearWindow = static_cast<int8_t>(r[11]);
+                info.doors = doors;
+                cars_.push_back(info);
+                at += 14 + remaps + 1 + 2 * static_cast<size_t>(doors);
+            }
         } else if (!strcmp(tag, "SPEC")) {
             // See IsWaterTile: the third zero-terminated list.
             constexpr int kWaterList = 2;
@@ -290,6 +322,37 @@ bool Style::SpriteArtwork(SpriteBase base, int index, SpriteIndices* out) const 
     return true;
 }
 
+bool Style::SpriteImage(SpriteBase base, int index, int* width, int* height, std::vector<uint32_t>* argb,
+                        int fontRemap) const {
+    SpriteIndices art;
+    if (!argb || !SpriteArtwork(base, index, &art)) return false;
+    int first = 0;
+    for (int i = 0; i < static_cast<int>(base); ++i) first += spriteBases_[i];
+    size_t slot = static_cast<size_t>(tilePalettes_) + first + index;
+    if (fontRemap >= 0) {   // PALB: tile, sprite, car, ped, code_obj, map_obj, user, font remaps
+        if (fontRemap >= paletteBases_[7]) return false;
+        slot = 0;
+        for (int i = 0; i < 7; ++i) slot += paletteBases_[i];
+        slot += static_cast<size_t>(fontRemap);
+    }
+    if (slot >= paletteIndex_.size()) return false;
+    const uint16_t palette = paletteIndex_[slot];
+    const size_t paletteBase = static_cast<size_t>(palette / kPalettesPerPage) * kPalettePageBytes +
+                               static_cast<size_t>(palette % kPalettesPerPage) * 4;
+    argb->assign(art.indices.size(), 0);
+    for (size_t i = 0; i < art.indices.size(); ++i) {
+        const uint8_t c = art.indices[i];
+        if (!c) continue;
+        const size_t at = paletteBase + static_cast<size_t>(c) * 256;
+        if (at + 3 > palettes_.size()) continue;
+        (*argb)[i] = 0xFF000000u | (static_cast<uint32_t>(palettes_[at + 2]) << 16) |
+                     (static_cast<uint32_t>(palettes_[at + 1]) << 8) | palettes_[at];
+    }
+    if (width) *width = art.width;
+    if (height) *height = art.height;
+    return true;
+}
+
 void Style::OverrideTile(int index, const uint32_t* pixels) {
     if (index < 0 || index >= static_cast<int>(tiles_.size()) || !pixels) return;
     Tile& tile = tiles_[index];
@@ -351,6 +414,12 @@ void Style::DecodeTiles(const uint8_t* data, size_t tileOffset, size_t tileSize,
             BleedTransparentEdges(tile.pixels.data(), kTileSize, kTileSize);
         }
     }
+}
+
+int Style::PedRemapPalette(int remap) const {
+    if (remap < 0 || remap >= paletteBases_[3]) return -1;
+    const size_t slot = static_cast<size_t>(paletteBases_[0]) + paletteBases_[1] + paletteBases_[2] + static_cast<size_t>(remap);
+    return slot < paletteIndex_.size() ? paletteIndex_[slot] : -1;
 }
 
 }  // namespace gta2
